@@ -3,7 +3,7 @@
 The FFXIV inventory helper: the Dalamud plugin `InventoryAdvisor` (`plugin/`), which writes the game's state to `state.json`, and the read-only Python advisor (`advisor/`), which reads that file and says what to do with each item (`cleanup`, `plan`, `bagmess`, `coffers`). It never changes anything in the game.
 
 - **License:** [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0`). Copyright (C) 2026 dterwilliger.
-- **Install & setup:** see [INSTALL.md](INSTALL.md) for building the plugin, enabling it in Dalamud, and running the advisor.
+- **Install & setup:** paste `https://github.com/dterwilliger/ffxiv-inventory-advisor/releases/latest/download/repo.json` into `/xlsettings` -> **Experimental** -> **Custom Plugin Repositories** to install, update (click **Update** in `/xlplugins`, or enable `/xlsettings` -> **Auto-Updates** -> **Auto-update all plugins**), and uninstall in `/xlplugins`; see [INSTALL.md](INSTALL.md) for full plugin and advisor setup.
 - **What does not belong here:** real game data (personal `state.json`, real character or retainer names, or personal storage layouts: test fixtures are synthetic); passwords, tokens, or other secret values; notes about external automation or personal machines.
 
 **History:** early issue numbers in code comments and docs (such as `(#33)`) come from earlier development history before this standalone repository was created; the design decisions carried forward are documented in [decisions/](decisions/). Until version 0.12.0.0 the plugin was called `CraftingLogDump` and its command was `/logdump`; see [how to upgrade](INSTALL.md#5-upgrade-from-craftinglogdump).

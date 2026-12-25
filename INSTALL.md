@@ -5,14 +5,32 @@ This guide covers getting the code, building and installing the `InventoryAdviso
 ## Requirements
 
 - **Final Fantasy XIV** on Windows with **XIVLauncher / Dalamud** (API level 15)
-- **.NET 10.0 SDK** (required by `Dalamud.NET.Sdk` 15.0.0, `net10.0-windows`) to build the plugin
 - **Python 3.11+** to run the advisor (uses the Python standard library only; `pytest` is needed only to run the offline test suite)
+- **.NET 10.0 SDK** (`Dalamud.NET.Sdk` 15.0.0, `net10.0-windows`) — only needed if you build the plugin from source instead of using the Dalamud custom repository URL below
 
-## 1. Get the code
+## 1. Install the Dalamud plugin (Recommended: 1-click custom repository)
+
+You do not need `.NET 10 SDK` or a terminal to install, update, or uninstall the plugin.
+
+1. If you previously built the plugin from source, remove `%APPDATA%\XIVLauncher\devPlugins\InventoryAdvisor\` and remove its entry from `/xlsettings` -> **Experimental** -> **Dev Plugin Locations** before installing, or both copies will load side by side.
+2. In FFXIV, run `/xlsettings`, open the **Experimental** tab, and scroll to **Custom Plugin Repositories**.
+3. If this is your first custom repository, Dalamud disables the URL field for 15 seconds until you click **Ok, I have read and understood this warning** (this warning is expected for any custom plugin repository).
+4. Paste this URL, click **+**, and click **Save**:
+
+   ```text
+   https://github.com/dterwilliger/ffxiv-inventory-advisor/releases/latest/download/repo.json
+   ```
+
+5. Open `/xlplugins`, search for **Inventory Advisor**, and click **Install**.
+6. Run `/invadvisor` in chat to trigger an immediate export. Check `/xllog` if you need to inspect plugin log lines.
+
+To update later, click **Update** in `/xlplugins`, or enable `/xlsettings` -> **Auto-Updates** -> **Auto-update all plugins** (Dalamud's default **Auto-update main repository plugins** skips custom repositories; **Auto-update all plugins** applies to every plugin). You can uninstall the plugin at any time using the trash icon in `/xlplugins`.
+
+By default, the plugin is read-only toward the game: it writes `state.json` (and `retainers.json` / `stored.json`) to `%APPDATA%\XIVLauncher\pluginConfigs\InventoryAdvisor\` every 30 seconds while logged in, and ignores automation trigger files unless you explicitly opt in with `/invadvisor triggers on`. See [plugin/README.md](plugin/README.md) for the full schema and options.
+
+## 2. Build the plugin from source (Developers)
 
 Clone the repository or download and unpack a source ZIP from the repository page, then open a terminal in the repository root.
-
-## 2. Build and install the Dalamud plugin
 
 ### Prepare Dalamud assemblies
 
@@ -52,13 +70,11 @@ Then enable the plugin in game:
 2. If it does not appear, open `/xlsettings` -> **Experimental** -> **Dev Plugin Locations**, add the full path to `InventoryAdvisor.dll`, save, and check `/xlplugins` again.
 3. Run `/invadvisor` in chat to trigger an immediate export. Check `/xllog` if you need to inspect plugin log lines.
 
-By default, the plugin is read-only toward the game: it writes `state.json` (and `retainers.json` / `stored.json`) to `%APPDATA%\XIVLauncher\pluginConfigs\InventoryAdvisor\` every 30 seconds while logged in, and ignores automation trigger files unless you explicitly opt in with `/invadvisor triggers on`. See [plugin/README.md](plugin/README.md) for the full schema and options.
-
 After rebuilding the plugin, copy the updated files over and reload it in `/xlplugins` (or restart the game).
 
 ## 3. Run the Python advisor
 
-The advisor reads `state.json` and never modifies the game. From the repository root:
+Clone the repository or download and unpack a source ZIP from the repository page, then open a terminal in the repository root. The advisor reads `state.json` and never modifies the game. From the repository root:
 
 ```powershell
 python advisor\advisor.py cleanup
@@ -98,7 +114,7 @@ Until version 0.12.0.0 the plugin was called `CraftingLogDump`. Change the plugi
 
 1. Move the old plugin out of Dalamud's folders, or both plugins load side by side. It is in `%APPDATA%\XIVLauncher\devPlugins\CraftingLogDump\`, or in `%APPDATA%\XIVLauncher\installedPlugins\CraftingLogDump\` if it was copied there.
 2. Rename `%APPDATA%\XIVLauncher\pluginConfigs\CraftingLogDump\` to `InventoryAdvisor`. It holds your settings and what was last seen in your retainers, armoire and glamour dresser. Do this before you start the game with the new plugin, which creates an empty folder of that name when it loads.
-3. Update your copy of this repository, so the plugin and the advisor come from the same version, then build, install and enable the plugin as in [section 2](#2-build-and-install-the-dalamud-plugin). If you had added the old `.dll` under **Dev Plugin Locations**, replace that path.
+3. Update your copy of this repository, so the plugin and the advisor come from the same version, then install the plugin from the [custom repository](#1-install-the-dalamud-plugin-recommended-1-click-custom-repository) or [build from source](#2-build-the-plugin-from-source-developers). If you had added the old `.dll` under **Dev Plugin Locations**, remove or replace that path.
 4. Run `/invadvisor`, then `python advisor\advisor.py cleanup`. Its first line should say `state.json` was written moments ago.
 
 `/logdump` still works. A script that reads files from the old settings folder, or looks for `CraftingLogDump loaded` in `dalamud.log`, needs the new name. If you come from a version before 0.11.0.0, the automation trigger files are now off until you run `/invadvisor triggers on`.

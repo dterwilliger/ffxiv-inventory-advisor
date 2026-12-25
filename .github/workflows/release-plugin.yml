@@ -1,0 +1,99 @@
+name: Release Dalamud Plugin
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package-plugin:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Download Dalamud release assemblies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $versionInfo = Invoke-RestMethod -Uri "https://kamori.goats.dev/Dalamud/Release/VersionInfo?track=release"
+          if (-not $versionInfo.downloadUrl) {
+            throw "Dalamud VersionInfo response did not include downloadUrl."
+          }
+          $dalamudDir = Join-Path $env:RUNNER_TEMP "dalamud"
+          $zipPath = Join-Path $env:RUNNER_TEMP "dalamud-release.zip"
+          New-Item -ItemType Directory -Force -Path $dalamudDir | Out-Null
+          Invoke-WebRequest -Uri $versionInfo.downloadUrl -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath $dalamudDir -Force
+          Remove-Item -Force $zipPath
+          if (-not (Test-Path (Join-Path $dalamudDir "Dalamud.dll"))) {
+            throw "Dalamud.dll was not found in $dalamudDir after extraction."
+          }
+          "DALAMUD_HOME=$dalamudDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build InventoryAdvisor plugin (Release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          dotnet build plugin/InventoryAdvisor/InventoryAdvisor.csproj -c Release
+
+      - name: Build repo.json and stage release assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $buildArgs = @("tools/build_dalamud_repo.py", "--output", "release-assets/repo.json")
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $tag = $env:GITHUB_REF.Substring("refs/tags/".Length)
+            $buildArgs += @("--expect-tag", $tag)
+          }
+
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          Copy-Item "plugin/InventoryAdvisor/bin/Release/InventoryAdvisor/latest.zip" "release-assets/latest.zip"
+
+          python @buildArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload packaged plugin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: InventoryAdvisor-release-assets
+          path: |
+            release-assets/latest.zip
+            release-assets/repo.json
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'dterwilliger/ffxiv-inventory-advisor'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = $env:GITHUB_REF.Substring("refs/tags/".Length)
+          $exists = $true
+          try {
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -ne 0) { $exists = $false }
+          } catch {
+            $exists = $false
+          }
+
+          if ($exists) {
+            gh release upload $tag release-assets/latest.zip release-assets/repo.json --clobber
+          } else {
+            gh release create $tag release-assets/latest.zip release-assets/repo.json --title "Inventory Advisor $tag" --generate-notes --verify-tag
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
