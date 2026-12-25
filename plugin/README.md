@@ -18,7 +18,9 @@ overlay (`verdicts.json`, `/invadvisor verdicts on|off`). Version 0.11.4.0 adds 
 the advisor can tell an unread saddlebag from one that was opened and is empty. Version 0.11.5.0 (#16) keeps the
 whole hover verdict inside the game window (below). Version 0.11.6.0 makes `saddlebagLoaded` stay false from login
 until the saddlebag is opened (0.11.4.0 and 0.11.5.0 wrote true from login). Version 0.12.0.0 renames the plugin from
-`CraftingLogDump` to `InventoryAdvisor` and its command from `/logdump` to `/invadvisor`; it is the current version.
+`CraftingLogDump` to `InventoryAdvisor` and its command from `/logdump` to `/invadvisor`. Version 0.12.1.0 places the
+hover verdict line beside the selected item when navigating with the keyboard or controller cursor while keeping mouse
+hover unchanged; it is the current version.
 
 ## What it writes
 
@@ -39,7 +41,11 @@ or `cleanup --verdicts`), the plugin watches it for changes (never parsing per f
 (values above `1,000,000` are HQ), and draws one line with the item's verdict summary and advice age in a small
 ImGui window beside the cursor. Since 0.11.5.0 the window is placed by the measured size of its text: near the right
 edge it moves left, near the bottom edge it sits above the cursor, and a verdict wider than the game window wraps onto
-more lines. Items without a verdict show nothing; the game's own tooltip is untouched; a
+more lines. Since 0.12.1.0, when the game's keyboard or controller UI cursor (`AddonCursor.RootNode`) is visible and the
+mouse pointer is not over the active item, the box anchors below the selected item's screen bounds from
+`AtkStage.TooltipManager.TargetNode` (falling back to `RaptureAtkUnitManager.CursorFocusNode`,
+`AtkInputManager.FocusedNode` and `AddonCursor`), flipping above near the bottom edge so clamping never covers the item;
+mouse hover keeps following the mouse pointer. Items without a verdict show nothing; the game's own tooltip is untouched; a
 missing or broken file shows no line and logs once. It works with no agent running and with automation triggers off.
 
 When automation triggers are on (they are off by default, see
