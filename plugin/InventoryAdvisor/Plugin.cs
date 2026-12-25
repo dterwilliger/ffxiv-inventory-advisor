@@ -1,4 +1,6 @@
+using System.Numerics;
 using System.Text.Json;
+using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.Command;
 using Dalamud.Game.Inventory;
@@ -6,10 +8,12 @@ using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
+using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using Lumina.Excel.Sheets;
+using Bounds = FFXIVClientStructs.FFXIV.Common.Math.Bounds;
 
 namespace InventoryAdvisor;
 
@@ -183,13 +187,107 @@ public sealed unsafe class Plugin : IDalamudPlugin
         this.commandManager.RemoveHandler(OldCommandName);
     }
 
+    private bool hoverAnchorErrorLogged;
+
     private void OnDraw()
     {
         if (!this.config.ShowHoverVerdicts)
             return;
         if (!this.clientState.IsLoggedIn || this.objectTable.LocalPlayer == null)
             return;
-        this.verdictOverlay.Draw(this.gameGui.HoveredItem);
+
+        var hoveredItem = this.gameGui.HoveredItem;
+        if (hoveredItem == 0)
+        {
+            this.verdictOverlay.Draw(0);
+            return;
+        }
+
+        this.verdictOverlay.Draw(hoveredItem, this.ReadHoverAnchor());
+    }
+
+    private HoverAnchorInput? ReadHoverAnchor()
+    {
+        try
+        {
+            var vp = ImGui.GetMainViewport();
+            var mouse = ImGui.GetMousePos();
+            var stage = AtkStage.Instance();
+            if (stage == null)
+                return null;
+
+            ScreenRect? tooltipTargetRect = null;
+            var tooltipType = (AtkTooltipType)stage->TooltipManager.TooltipType;
+            if ((tooltipType & (AtkTooltipType.Item | AtkTooltipType.MiragePrismPrismItem)) != 0)
+                tooltipTargetRect = TryGetNodeRect(stage->TooltipManager.TargetNode, vp.Pos);
+
+            var unitManager = stage->RaptureAtkUnitManager;
+            var cursorAddon = unitManager != null ? unitManager->AddonCursor : null;
+            // CursorAddon.IsVisible stays true during mouse hover; its RootNode visibility tracks whether the UI cursor hand is shown.
+            var cursorVisible = cursorAddon != null
+                && cursorAddon->IsVisible
+                && cursorAddon->RootNode != null
+                && cursorAddon->RootNode->IsVisible();
+
+            ScreenRect? focusNodeRect = null;
+            ScreenRect? cursorAddonRect = null;
+            if (cursorVisible)
+            {
+                var focusNode = unitManager->CursorFocusNode;
+                if (focusNode == null && stage->AtkInputManager != null)
+                    focusNode = stage->AtkInputManager->FocusedNode;
+                focusNodeRect = TryGetNodeRect(focusNode, vp.Pos);
+                cursorAddonRect = TryGetAddonRect(&cursorAddon->AtkUnitBase, vp.Pos);
+            }
+
+            return new HoverAnchorInput(mouse, tooltipTargetRect, cursorVisible, focusNodeRect, cursorAddonRect);
+        }
+        catch (Exception ex)
+        {
+            if (!this.hoverAnchorErrorLogged)
+            {
+                this.hoverAnchorErrorLogged = true;
+                this.log.Warning(ex, "Could not read selected item bounds; placing hover verdicts at the mouse pointer");
+            }
+            return null;
+        }
+    }
+
+    private static ScreenRect? TryGetNodeRect(AtkResNode* node, Vector2 viewportPos)
+    {
+        if (node == null || !node->IsVisible())
+            return null;
+
+        Bounds bounds;
+        node->GetBounds(&bounds);
+        var rect = new ScreenRect(
+            viewportPos.X + bounds.Pos1.X,
+            viewportPos.Y + bounds.Pos1.Y,
+            viewportPos.X + bounds.Pos2.X,
+            viewportPos.Y + bounds.Pos2.Y);
+        return rect.IsValid ? rect : null;
+    }
+
+    private static ScreenRect? TryGetAddonRect(AtkUnitBase* addon, Vector2 viewportPos)
+    {
+        if (addon == null || !addon->IsVisible)
+            return null;
+
+        var fromRoot = TryGetNodeRect(addon->RootNode, viewportPos);
+        if (fromRoot is not null)
+            return fromRoot;
+
+        var width = addon->GetScaledWidth(true);
+        var height = addon->GetScaledHeight(true);
+        if (width <= 0f || height <= 0f)
+            return null;
+
+        var rect = new ScreenRect(
+            viewportPos.X + addon->X,
+            viewportPos.Y + addon->Y,
+            viewportPos.X + addon->X + width,
+            viewportPos.Y + addon->Y + height);
+        return rect.IsValid ? rect : null;
     }
 
     private void OnFrameworkUpdate(IFramework fw)
