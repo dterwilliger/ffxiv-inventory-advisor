@@ -1,0 +1,20 @@
+{
+ "_about": "Where plan may deposit each kind of item (#13). 'places' maps a kind to where it lives: Bag means it stays in the bags and is never deposited, Saddlebag is the chocobo saddlebag, anything else is a retainer's name. When every place of a kind is full, plan asks instead of picking another retainer. 'items' puts single items (names; * matches anything) into a kind of their own choosing, and wins over the rest. The other kinds are decided in this order: gear, materia, consumables (food and potions), fishing tackle, cooking materials (ingredients Culinarian uses most), crafting materials (any other ingredient), other. Copy this file to ~/.config/ffxiv-advisor/layout.json to change it.",
+ "places": {
+  "bag": ["Bag"],
+  "gear": ["Kitaret"],
+  "materia": ["Kitaret"],
+  "consumables": ["Saddlebag"],
+  "fishing tackle": ["Saddlebag"],
+  "cooking materials": ["Quill'keeper"],
+  "crafting materials": ["Ironkeeper"],
+  "other": ["Kitaret"]
+ },
+ "items": {
+  "*Dark Matter": "bag",
+  "Glamour Dispeller": "bag",
+  "Phoenix Down": "bag",
+  "*Cordial": "bag",
+  "*Ticket": "bag"
+ }
+}

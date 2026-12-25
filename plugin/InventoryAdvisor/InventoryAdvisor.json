@@ -1,0 +1,12 @@
+{
+  "Author": "dterwilliger",
+  "Name": "Inventory Advisor",
+  "Punchline": "Writes your inventory, crafting log and unlocks to a JSON file for the advisor, and shows its advice when you hover an item.",
+  "Description": "Dev plugin for the FFXIV Inventory Advisor. Every 30 seconds while logged in (or on /invadvisor) it writes state.json to the plugin config folder: completed recipes, gathered items, caught fish, unlocked mounts/minions/orchestrion rolls, every player inventory container, job levels, gearsets, any retainer inventories seen, the last armoire and glamour dresser contents seen, and the game's own Recommended Gear picks per class and job. Read-only by default. With /invadvisor triggers on it also reads four trigger files (open_recipe.txt, interact.txt, command.txt, login.txt) so a script can open a recipe, use an object like a summoning bell, run a text command, or log in.",
+  "RepoUrl": "https://github.com/dterwilliger/ffxiv-inventory-advisor",
+  "InternalName": "InventoryAdvisor",
+  "AssemblyVersion": "0.8.0.0",
+  "ApplicableVersion": "any",
+  "DalamudApiLevel": 15,
+  "Tags": [ "inventory", "crafting", "export", "json" ]
+}

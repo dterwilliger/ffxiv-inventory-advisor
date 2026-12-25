@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <!--
+    Dalamud.NET.Sdk 15.0.0 sets: TargetFramework net10.0-windows, LangVersion 14, x64,
+    Nullable enable, AllowUnsafeBlocks true, and references Dalamud / FFXIVClientStructs /
+    Lumina / Newtonsoft.Json from $(appdata)\XIVLauncher\addon\Hooks\dev\ (or $DALAMUD_HOME).
+    DalamudPackager 15.0.0 (pulled in by the SDK) reads InventoryAdvisor.json from this folder,
+    fills InternalName + AssemblyVersion from the built assembly, and writes the manifest next
+    to the dll in the output folder (plus a latest.zip under bin\x64\Release\InventoryAdvisor\).
+  -->
+  <PropertyGroup>
+    <Version>0.12.0.0</Version>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>
