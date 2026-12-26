@@ -1,7 +1,11 @@
 """Offline tests for advisor/shops.py (#12). Run with:  python -m pytest advisor"""
 from __future__ import annotations
 
+from advisor import conftest  # noqa: F401  (keep first, see conftest.py)
+
 import csv
+import json
+import types
 from pathlib import Path
 
 import pytest
@@ -110,3 +114,17 @@ def test_describe_reads_like_a_reason(sheets):
     assert sh.describe(700, index, names)[-1] == "trades for 1 item(s) at Gatekeeper: Blade"
     assert sh.describe(502, index, names) == [
         "also sold by 1 vendor(s) behind a quest, an achievement or a seasonal event"]
+
+
+def test_cli_shops_writes_json_and_can_stay_quiet(sheets, tmp_path, monkeypatch, capsys):
+    """TOF-30: shops takes --json and --no-table like the other commands."""
+    _write(sheets / "Item.csv", ["#", "Name", "ItemUICategory", "PriceMid"], [[500, "Bloodworm", 33, 3]])
+    monkeypatch.setattr(sh, "ensure_shop_sheets", lambda *a, **k: sheets)
+    monkeypatch.setattr(sh.adv, "load_static", lambda d: types.SimpleNamespace(
+        items={500: types.SimpleNamespace(name="Bloodworm", price_mid=3)}))
+    out = tmp_path / "shops.json"
+    assert sh.run_shops(["bloodworm", "nothing", "--json", str(out), "--no-table"]) == 1   # one item did not match
+    assert capsys.readouterr().out == ""
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert doc["meta"]["mode"] == "shops"
+    assert [(i["query"], i["itemId"], i["matches"]) for i in doc["items"]] == [("bloodworm", 500, 1), ("nothing", None, 0)]

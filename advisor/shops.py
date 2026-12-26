@@ -331,24 +331,39 @@ def describe(item_id: int, index: ShopIndex, names: dict[int, str]) -> list[str]
 
 def run_shops(argv: list[str]) -> int:
     import argparse
-    p = argparse.ArgumentParser(prog="advisor shops", description="Who sells an item for gil, and what it trades for.")
+    p = argparse.ArgumentParser(prog=adv.command("shops"),
+                                description="Who sells an item for gil, and what it trades for.")
     p.add_argument("items", nargs="+", help="item names (case-insensitive, exact or unique substring)")
-    p.add_argument("--cache-dir", type=Path, default=adv.DEFAULT_CACHE_DIR)
-    p.add_argument("--refresh-static", action="store_true")
+    p.add_argument("--cache-dir", type=Path, default=adv.DEFAULT_CACHE_DIR,
+                   help=f"where the datamining sheets are cached (default: {adv.DEFAULT_CACHE_DIR})")
+    p.add_argument("--refresh-static", action="store_true", help="re-download the datamining sheets")
+    p.add_argument("--json", type=Path, default=None, help="also write the result as JSON")
+    p.add_argument("--no-table", action="store_true", help="do not print to stdout")
     args = p.parse_args(argv)
     csv_dir = ensure_shop_sheets(args.cache_dir, refresh=args.refresh_static)
     data = adv.load_static(csv_dir)
     index = load_shops(csv_dir, {k: v.price_mid for k, v in data.items.items()})
     names = {k: v.name for k, v in data.items.items()}
     rc = 0
+    found: list[dict] = []
+
+    def say(line: str) -> None:
+        if not args.no_table:
+            print(line)
+
     for query in args.items:
         q = query.lower()
         hits = [k for k, n in names.items() if n.lower() == q] or [k for k, n in names.items() if q in n.lower()]
         if len(hits) != 1:
-            print(f"{query}: {'no item' if not hits else str(len(hits)) + ' items'} match")
+            say(f"{query}: {'no item' if not hits else str(len(hits)) + ' items'} match")
+            found.append({"query": query, "matches": len(hits), "itemId": None, "name": None, "lines": []})
             rc = 1
             continue
-        print(names[hits[0]])
-        for line in describe(hits[0], index, names):
-            print("  " + line)
+        lines = describe(hits[0], index, names)
+        found.append({"query": query, "matches": 1, "itemId": hits[0], "name": names[hits[0]], "lines": lines})
+        say(names[hits[0]])
+        for line in lines:
+            say("  " + line)
+    if args.json:
+        adv.write_json_file(args.json, {"meta": adv.result_meta("shops"), "items": found})
     return rc

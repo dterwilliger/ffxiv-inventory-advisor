@@ -1,6 +1,8 @@
 """Offline tests for advisor/coffers.py (#12). Run with:  python -m pytest advisor"""
 from __future__ import annotations
 
+from advisor import conftest  # noqa: F401  (keep first, see conftest.py)
+
 import csv
 import json
 from pathlib import Path
@@ -225,6 +227,11 @@ def test_run_coffers_end_to_end(tmp_path, monkeypatch, capsys):
     assert "== Gear coffers (1) ==" in text and "OPEN ON WHM (80)" in text
     rows = json.loads(out_json.read_text())["coffers"]
     assert rows[0]["openOn"]["job"] == "WHM" and rows[0]["covered"][0]["job"] == "RDM"
+    # TOF-30: --no-table writes the JSON and prints nothing
+    out_json.unlink()
+    assert adv.run(["coffers", "--state", str(path), "--json", str(out_json), "--no-table"]) == 0
+    assert capsys.readouterr().out == ""
+    assert json.loads(out_json.read_text())["coffers"] == rows
 
 
 # --------------------------------------------------------------------------

@@ -333,7 +333,7 @@ def format_batch(res: dict, inv: adv.Inventory) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="advisor batch",
+        prog=adv.command("batch"),
         description="List all unfinished level-log checkboxes craftable from current holdings, with sub-crafts and pull list.",
     )
     p.add_argument("--state", type=Path, default=None,
@@ -384,8 +384,8 @@ def run_batch(argv: list[str]) -> int:
 
     res = compute_batch(inv, data, jobs=jobs, level_range=level_range, order=order)
     if args.json:
-        args.json.parent.mkdir(parents=True, exist_ok=True)
-        args.json.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
+        meta = adv.result_meta("batch", inv.written_at, adv.saddlebag_read(inv))
+        adv.write_json_file(args.json, {**res, "meta": meta}, indent=2)
     if not args.no_table:
         try:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]

@@ -6,9 +6,13 @@ canned dict. Run with:  python -m pytest advisor
 """
 from __future__ import annotations
 
+from advisor import conftest  # noqa: F401  (keep first, see conftest.py)
+
 import csv
 import json
+import os
 import struct
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,7 +20,7 @@ import pytest
 from advisor import advisor as adv
 from advisor import layout as lay
 
-FIXTURE = Path(__file__).parent / "fixtures" / "state.json"
+FIXTURE = Path(__file__).parent / "fixtures" / "test-state.json"
 
 
 # --------------------------------------------------------------------------
@@ -816,7 +820,8 @@ def test_cleanup_header_freshness(inv):
     assert "Fixture Character @ Adamantoise" in lines[0]
     assert lines[1] == "retainers in dump: Fixtureret; saddlebag: SaddleBag1"
     assert "6 recipes completed; prices: Adamantoise; threshold 100 gil/unit (LIST at >= 100/unit or stack >= 1,000)" in lines[2]
-    assert lines[3].startswith("WARNING:") and "only 1 retainer(s)" in lines[3] and "min old" not in lines[3]
+    # TOF-30: a player with fewer than 3 retainers is not warned about it
+    assert lines[3].startswith("WARNING:") and "retainer" not in lines[3] and "min old" not in lines[3]
     later = adv.cleanup_header(inv, None, 100, now=datetime(2026, 9, 17, 21, 41, tzinfo=timezone.utc))
     assert "dump is 41 min old" in later[3] and "prices: off" in later[2]
     assert "no job levels in the dump" in lines[3]
@@ -841,7 +846,7 @@ def test_cli_cleanup_no_market(cache_dir, net, tmp_path, capsys):
     assert lines[0].startswith("cleanup: state.json written") and "Fixture Character @ Adamantoise" in lines[0]
     assert "retainers in dump: Fixtureret; saddlebag: SaddleBag1" in text
     assert "prices: off" in text
-    assert "WARNING:" in text and "only 1 retainer(s)" in text
+    assert "WARNING:" in text and "retainer(s)" not in text
     heads = [ln for ln in lines if ln.startswith("== ")]
     assert heads == ["== Bags (2 stacks) ==", "== Saddlebag (1 stacks) ==", "== Fixtureret (1 stacks) ==",
                      "== Already listed on market boards (1 stacks) ==",
@@ -1083,7 +1088,7 @@ def test_plan_deposits_withdraws_and_checks_space(data, monkeypatch):
     assert plan["craft"] == ["Armorer: Iron Ingot x40 (NEW CHECKBOX)", "Goldsmith: Copper Ring x30"]
     text = adv.format_plan(plan, "plan: test")
     assert "one crafter at a time" in text and "WARNING: nothing in the dump for Ghost" in text
-    assert text.splitlines()[-2].strip() == "python advisor/advisor.py cleanup"
+    assert text.splitlines()[-2].strip().endswith(" advisor/advisor.py cleanup")
 
 
 def test_plan_counts_an_hq_stack_for_products_that_can_be_hq(data):
@@ -1371,7 +1376,7 @@ def test_cleanup_keep_answers(cache_dir, net, tmp_path, capsys):
     rc = adv.run(["cleanup", "--state", str(path), "--cache-dir", str(cache_dir), "--no-market", "--keep-file", str(keep)])
     assert rc == 0
     text = capsys.readouterr().out
-    assert "kept (advisor cleanup keep): Spoiled Tonic x4" in text
+    assert "kept: Spoiled Tonic x4" in text
     assert not any(ln.startswith("Spoiled Tonic") for ln in text.splitlines())
     assert adv.run(["cleanup", "keep", "forget", "Spoiled Tonic", "--keep-file", str(keep), "--cache-dir", str(cache_dir)]) == 0
     assert adv.load_keep(keep) == set()
@@ -1703,3 +1708,79 @@ def test_cleanup_plan_verdicts_and_default_warn_on_unread_saddlebag_but_not_read
                     "--json", str(d_empty_json)]) == 0
     assert "saddlebag was not read" not in capsys.readouterr().out
     assert json.loads(d_empty_json.read_text(encoding="utf-8"))["meta"]["saddlebagRead"] is True
+
+
+# --------------------------------------------------------------------------
+# TOF-30: one CLI for players and for agents
+# --------------------------------------------------------------------------
+
+def test_printed_commands_run_the_script_the_player_started(monkeypatch):
+    """TOF-30: a printed command pastes back into the shell it was read in."""
+    if os.name == "nt":
+        printed = {"advisor\\advisor.py": "python advisor\\advisor.py cleanup",
+                   "C:\\My Tools\\advisor.py": 'python "C:\\My Tools\\advisor.py" cleanup'}
+    else:
+        # The ./ matters: a plain advisor/advisor.py is also what command() falls back to, so a
+        # lost path would go unseen.
+        printed = {"./advisor/advisor.py": "python3 ./advisor/advisor.py cleanup",
+                   "/My Tools/advisor.py": 'python3 "/My Tools/advisor.py" cleanup'}
+    for typed, expected in printed.items():
+        monkeypatch.setattr(sys, "argv", [typed, "plan"])
+        assert adv.command("cleanup") == expected
+
+
+@pytest.mark.parametrize("argv", [["keep", "forget", "spoiled tonic"], ["unkeep", "spoiled tonic"]])
+def test_cleanup_and_bagmess_share_keep_spellings(cache_dir, net, tmp_path, capsys, argv):
+    """TOF-30: cleanup takes the same keep, unkeep and list spellings as bagmess."""
+    keep = tmp_path / "keep.json"
+    opts = ["--keep-file", str(keep), "--cache-dir", str(cache_dir)]
+    assert adv.run(["cleanup", "keep", "spoiled tonic", *opts]) == 0
+    capsys.readouterr()
+    assert adv.run(["cleanup", "keep", "--list", *opts]) == 0
+    assert capsys.readouterr().out.strip() == "keep: Spoiled Tonic"
+    assert adv.run(["cleanup", *argv, *opts]) == 0
+    assert adv.load_keep(keep) == set()
+
+
+def test_unreadable_input_and_unknown_commands_exit_2_with_one_line(cache_dir, net, tmp_path, capsys):
+    """TOF-30: exit 2 means the command could not run, without a traceback."""
+    broken = tmp_path / "state.json"
+    broken.write_text("{ half a file", encoding="utf-8")
+    assert adv.run(["cleanup", "--state", str(broken), "--cache-dir", str(cache_dir)]) == 2
+    assert capsys.readouterr().err.startswith("error: ")
+    assert adv.run(["cleenup"]) == 2
+    assert "unknown command 'cleenup'" in capsys.readouterr().err
+
+
+def test_verdicts_writes_the_copies_it_is_asked_for(cache_dir, net, tmp_path):
+    """TOF-30: verdicts no longer accepts --json and --csv and then ignores them."""
+    out, copy, table = tmp_path / "verdicts.json", tmp_path / "new" / "copy.json", tmp_path / "rows.csv"
+    assert adv.run(["verdicts", "--state", str(FIXTURE), "--cache-dir", str(cache_dir), "--no-market",
+                    "--verdicts", str(out), "--json", str(copy), "--csv", str(table), "--no-table"]) == 0
+    assert json.loads(copy.read_text(encoding="utf-8")) == json.loads(out.read_text(encoding="utf-8"))
+    with open(table, encoding="utf-8", newline="") as f:
+        assert "Obsidian" in {r["name"] for r in csv.DictReader(f)}
+
+
+def test_a_seven_digit_price_is_not_cut_off():
+    """TOF-30: '1,399,985 world' was printed as '1,399,985 w~'."""
+    row = {"name": "Obsidian", "quantity": 1, "marketMin": 1399985, "marketScope": "world", "group": adv.BAGS_GROUP,
+           "locations": [], "action": "LIST", "verdict": "SAFE"}
+    assert "1,399,985 world" in adv.format_cleanup_group([row])
+    assert "1,399,985 world" in adv.format_table([row])
+
+
+def test_player_files_move_to_appdata_without_losing_old_answers(tmp_path, monkeypatch):
+    """TOF-30: %APPDATA%\\ffxiv-advisor on Windows, ~/.config where a file is already there."""
+    home, appdata = tmp_path / "home", tmp_path / "appdata"
+    monkeypatch.setattr(lay.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    old = home / ".config" / "ffxiv-advisor" / "keep.json"
+    new = appdata / "ffxiv-advisor" / "keep.json"
+    assert lay.user_file("keep.json") == (new if os.name == "nt" else old)
+    old.parent.mkdir(parents=True)
+    old.write_text('{"keep": [5540]}', encoding="utf-8")
+    assert lay.user_file("keep.json") == old
+    new.parent.mkdir(parents=True)
+    new.write_text('{"keep": []}', encoding="utf-8")
+    assert lay.user_file("keep.json") == (new if os.name == "nt" else old)

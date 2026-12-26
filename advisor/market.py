@@ -610,7 +610,7 @@ def format_market(res: dict, inv: adv.Inventory, scope: str | None) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="advisor market",
+        prog=adv.command("market"),
         description="Reprice diff for active listings and ranked candidates for empty retainer market slots.",
     )
     p.add_argument("--state", type=Path, default=None,
@@ -627,8 +627,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="offline mode: skip Universalis lookups")
     p.add_argument("--fresh", action="store_true",
                    help="bypass the 15-minute live market cache")
-    p.add_argument("--keep-file", type=Path, default=None,
-                   help="keep answers file (default: ~/.config/ffxiv-advisor/keep.json)")
+    p.add_argument("--keep-file", type=Path, default=adv.DEFAULT_KEEP,
+                   help=f"items you keep (default: {adv.DEFAULT_KEEP})")
     p.add_argument("--slots", type=int, default=None,
                    help="how many listing candidates to show (default: the free slots)")
     p.add_argument("--allow-split", action="store_true",
@@ -721,8 +721,8 @@ def run_market(argv: list[str]) -> int:
         region_unavailable=region_unavailable,
     )
     if args.json:
-        args.json.parent.mkdir(parents=True, exist_ok=True)
-        args.json.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
+        meta = adv.result_meta("market", inv.written_at, adv.saddlebag_read(inv))
+        adv.write_json_file(args.json, {**res, "meta": meta}, indent=2)
     if not args.no_table:
         try:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]

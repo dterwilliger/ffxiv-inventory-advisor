@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "writtenAt": "2026-09-17T18:30:00-02:30",
+  "character": {"name": "Fixture Character", "world": "Adamantoise", "contentId": "0"},
+  "inventory": [
+    {"container": "Inventory1", "slot": 0, "itemId": 5106, "quantity": 7, "hq": false, "collectable": false},
+    {"container": "Inventory1", "slot": 1, "itemId": 2606, "quantity": 95, "hq": false, "collectable": false},
+    {"container": "Inventory1", "slot": 2, "itemId": 42918, "quantity": 1, "hq": true, "collectable": false},
+    {"container": "Inventory1", "slot": 3, "itemId": 5667, "quantity": 4, "hq": false, "collectable": false},
+    {"container": "Inventory1", "slot": 4, "itemId": 5107, "quantity": 12, "hq": false, "collectable": false},
+    {"container": "Inventory1", "slot": 5, "itemId": 5056, "quantity": 3, "hq": true, "collectable": false},
+    {"container": "Inventory1", "slot": 6, "itemId": 7778, "quantity": 1, "hq": false, "collectable": false},
+    {"container": "Inventory2", "slot": 0, "itemId": 5106, "quantity": 20, "hq": false, "collectable": false},
+    {"container": "Inventory2", "slot": 1, "itemId": 5361, "quantity": 5, "hq": false, "collectable": false},
+    {"container": "Inventory2", "slot": 2, "itemId": 5056, "quantity": 9, "hq": false, "collectable": false},
+    {"container": "Inventory1", "slot": 7, "itemId": 5540, "quantity": 30, "hq": false, "collectable": false},
+    {"container": "Inventory2", "slot": 3, "itemId": 5541, "quantity": 50, "hq": false, "collectable": false},
+    {"container": "Crystals", "slot": 0, "itemId": 2, "quantity": 999, "hq": false, "collectable": false},
+    {"container": "SaddleBag1", "slot": 0, "itemId": 5540, "quantity": 10, "hq": false, "collectable": false}
+  ],
+  "retainers": {
+    "1001": {
+      "name": "Fixtureret",
+      "classJob": "WHM",
+      "level": 50,
+      "ventureId": 0,
+      "marketItemCount": 2,
+      "gil": 12345,
+      "items": [
+        {"container": "RetainerPage1", "slot": 0, "itemId": 5106, "quantity": 99, "hq": false, "collectable": false},
+        {"container": "RetainerPage1", "slot": 1, "itemId": 5111, "quantity": 40, "hq": false, "collectable": false},
+        {"container": "RetainerPage2", "slot": 0, "itemId": 5540, "quantity": 40, "hq": false, "collectable": false},
+        {"container": "RetainerMarket", "slot": 0, "itemId": 5540, "quantity": 20, "hq": false, "collectable": false, "price": 180},
+        {"container": "RetainerMarket", "slot": 1, "itemId": 5541, "quantity": 99, "hq": false, "collectable": false, "price": 95}
+      ]
+    }
+  },
+  "completedRecipes": [1, 170, 663, 688, 1471, 3613],
+  "unlockedSecretRecipeBooks": [1],
+  "gatheredItems": [],
+  "caughtFish": [],
+  "unlockedMounts": [],
+  "unlockedMinions": [],
+  "unlockedOrchestrion": []
+}

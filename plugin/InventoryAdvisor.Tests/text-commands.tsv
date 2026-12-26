@@ -1,0 +1,612 @@
+# The names of the game's text commands: the TextCommand sheet of game version 2026.11.25.0000.0000, one row per command.
+# language, Command, ShortCommand, Alias, ShortAlias. English is whole. German and French hold the chat commands and any command
+# sharing a name with one. Japanese is left out: its chat commands have only the English names.
+en	/record		/record
+en	/recordready		/recordready
+en	/pvpteamcmd
+en	/saddlebag		/saddlebag
+en	/magiaright
+en	/magialeft
+en	/cwlinkshellcmd	/cwlcmd	/cwlinkshellcmd	/cwlcmd
+en	/quickchat	/qchat	/quickchat	/qchat
+en	/bluespellbook
+en	/magiaattack
+en	/magiadefense
+en	/magiaauto
+en	/cwlinkshell1	/cwl1
+en	/cwlinkshell2	/cwl2
+en	/cwlinkshell3	/cwl3
+en	/cwlinkshell4	/cwl4
+en	/cwlinkshell5	/cwl5
+en	/cwlinkshell6	/cwl6
+en	/cwlinkshell7	/cwl7
+en	/cwlinkshell8	/cwl8
+en	/graphicpresets	/gpresets
+en	/fellowship	/fs
+en	/fellowshipfinder	/fsfinder
+en	/collection	/coll
+en	/newgame+	/ng+
+en	/dice
+en	/nameplatetype
+en	/nameplatedisp
+en	/fashion
+en	/fashionguide		/fashionguide
+en	/officialsite	/site
+en	//setGearset
+en	/petmirage		/petglamour	/petglam
+en	/petsize
+en	/ridepillion
+en	/patchnote
+en	/portrait
+en	/adventurerplate	/myplate
+en	/rclickpc
+en	/rclickbattlenpc
+en	/rclickminion
+en	/facewear		/facewear
+en	/mutelist
+en	/termfilter		/termfilter
+en	/facewearlist		/facewearlist
+en	/visualalerts
+en	/colorfiltering
+en	/autotargetpriority
+en	/vieraears	/vears
+en	/quickpanel		/commandpanel	/cmdpanel
+en	/strategyboard
+en	/beastsize	/beastpetsize
+en	/bestiary	/bstbook
+en	/pvpteam	/pt
+en	/cwlinkshell	/cwl
+en	/beginner	/b	/novice	/n
+en	/say	/s
+en	/shout	/sh
+en	/tell	/t
+en	/party	/p
+en	/linkshell	/l
+en	/linkshell1	/l1
+en	/linkshell2	/l2
+en	/linkshell3	/l3
+en	/linkshell4	/l4
+en	/linkshell5	/l5
+en	/linkshell6	/l6
+en	/linkshell7	/l7
+en	/linkshell8	/l8
+en	/freecompany	/fc
+en	/echo	/e
+en	/yell	/y
+en	/reply	/r
+en	/alliance	/a
+en	/join
+en	/decline
+en	/invite
+en	/kick
+en	/leader
+en	/leave
+en	/check	/c
+en	/trade
+en	/automove
+en	/follow
+en	/meldrequest
+en	/character	/gear
+en	/journal
+en	/dutyfinder	/dfinder	/dutyfinder	/finder
+en	/armourychest	/armoury
+en	/huntinglog	/hlog
+en	/craftinglog	/clog
+en	/gatheringlog	/glog
+en	/fishinglog	/flog
+en	/achievements
+en	/partycmd	/pcmd
+en	/friendlist	/flist
+en	/blacklist	/blist
+en	/search	/sea
+en	/map
+en	/teleport
+en	/marking	/mk	/enemysign
+en	/actionlist	/alist
+en	/timers
+en	/recommended
+en	/inventory	/bag
+en	/freecompanycmd	/fccmd
+en	/linkshellcmd	/lcmd
+en	/return
+en	/emotelist	/elist
+en	/activehelp		/activehelp
+en	/supportdesk	/support
+en	/characterconfig	/cconfig
+en	/systemconfig	/sconfig
+en	/keybind	/keyconfig
+en	/macros
+en	/hudlayout
+en	/logout
+en	/shutdown
+en	/partysort	/psort
+en	/readycheck	/rcheck
+en	/ready	/rd	/ready	/rd
+en	/notready	/nr	/hold	/hd
+en	/waymark	/wmark	/waymark	/wmark
+en	/fishguide	/fg
+en	/housing	/hou
+en	/minionguide		/minionguide
+en	/mountguide		/mountguide
+en	/partyfinder	/pfinder
+en	/pvpprofile	/pvppro	/pvpprofile	/pvpp
+en	/companion	/comp	/companion	/comp
+en	/keyitem	/kitem	/keyitem	/kitem
+en	/challengelog
+en	/sightseeinglog
+en	/goldsaucer	/saucer
+en	/currency
+en	/aethercurrent	/acurrent
+en	/logcolor	/lcolor
+en	/playguide	/pguide
+en	/generaldutykey	/gdutykey	/generaldutykey	/gdutykey
+en	/raidfinder	/rfinder
+en	/orchestrion
+en	/countdown	/cd
+en	/contactlist
+en	/mountspeed
+en	/?
+en	/wait
+en	/legacymark	/lmark
+en	/gcsalute
+en	/macroicon	/micon
+en	/recast
+en	/gearset	/gs
+en	/itemsort	/isort
+en	/random
+en	/instance
+en	/cleartellhistory	/cth
+en	/macrolock	/mlock
+en	/macroerror	/merror
+en	/clearlog	/cl
+en	/macrocancel	/mcancel
+en	/playtime	/ptime
+en	/grouppose	/gpose
+en	/itemsearch	/isearch
+en	/idlingcamera	/icam
+en	/duelswitch
+en	/beginnerchannelinvitation	/bchannelinvitation	/novicenetworkinvitation	/nnetworkinvitation
+en	/beginnerchannelleave	/bchannelleave	/novicenetworkleave	/nnetworkleave
+en	/egiglamour		/egiglamour	/egiglam
+en	/title
+en	/bahamutsize
+en	/alarm
+en	/busy
+en	/away	/afk
+en	/lookingforparty	/lfp
+en	/lookingformeld	/lfm	/lookingtomeld	/ltm
+en	/searchcomment	/scomment
+en	/beginnerstatus	/bstatus	/nastatus	/nas
+en	/beginnerchannel	/bchannel	/novicenetwork	/nnetwork
+en	/returnerstatusoff		/returnerstatusoff
+en	/roleplaying
+en	/action	/ac
+en	/battlemode	/bm
+en	/target	/ta
+en	/targetpc	/tpc
+en	/targetnpc	/tnpc
+en	/targetenemy	/tenemy
+en	/battletarget	/bt
+en	/assist	/as
+en	/facetarget	/ft
+en	/nexttarget	/nt
+en	/previoustarget
+en	/targetlasttarget	/tlt
+en	/targetlastenemy	/tle
+en	/lockon	/lo
+en	/focustarget
+en	/petaction	/pac
+en	/companionaction	/cac	/companionaction	/cac
+en	/facecamera	/fcam
+en	/levelsync	/lsync
+en	/mount
+en	/additionalaction	/aaction
+en	/generalaction	/gaction
+en	/minion
+en	/statusoff
+en	/addpvpaction	/apa
+en	/pvpaction	/pvpac
+en	/blueaction
+en	/autolockon
+en	/autofacetarget
+en	/targetring
+en	/targetline
+en	/linkline		/aggroline
+en	/autotarget
+en	/displayhead
+en	/displayarms
+en	/autosheathe	/ashathe
+en	/targetself
+en	/groundclick
+en	/chatlog
+en	/battleeffect		/battleeffect	/bfx
+en	/hud
+en	/hotbar
+en	/crosshotbar	/chotbar		/chotbar
+en	/hudreset
+en	/uireset
+en	/uiscale
+en	/actionerror	/aerror
+en	/recasterror	/rerror
+en	//eventReset
+en	/crosshotbartype	/chotbartype
+en	/crosshotbardisplay	/chotbardisplay
+en	/pvphotbar
+en	/pvpcrosshotbar	/pvpchotbar		/pvpchotbar
+en	/emotelog
+en	/jobhudmode
+en	/mastervolume
+en	/bgm
+en	/soundeffects
+en	/voice
+en	/systemsounds
+en	/ambientsounds
+en	/soundeffectsself
+en	/soundeffectsparty
+en	/soundeffectsother
+en	/systemsoundsspeaker
+en	/tiltcamera
+en	/mountbgm
+en	/performsounds
+en	/emote	/em
+en	/surprised
+en	/angry
+en	/furious
+en	/blush
+en	/bow
+en	/cheer
+en	/clap
+en	/beckon
+en	/comfort
+en	/cry
+en	/dance
+en	/doubt
+en	/doze
+en	/fume
+en	/goodbye
+en	/wave
+en	/huh
+en	/joy
+en	/kneel
+en	/chuckle
+en	/laugh
+en	/lookout
+en	/me
+en	/no
+en	/deny
+en	/panic
+en	/point
+en	/poke
+en	/congratulate
+en	/psych
+en	/salute
+en	/shocked
+en	/shrug
+en	/rally
+en	/soothe
+en	/stagger
+en	/stretch
+en	/sulk
+en	/think
+en	/upset
+en	/welcome
+en	/yes
+en	/thumbsup
+en	/examineself
+en	/pose
+en	/blowkiss
+en	/grovel
+en	/happy
+en	/disappointed
+en	/lounge	/sit	/sit	/lounge
+en	/groundsit
+en	/airquotes
+en	/gcsalute
+en	/gcsalute
+en	/gcsalute
+en	/pray
+en	/imperialsalute
+en	/visor
+en	/megaflare
+en	/crimsonlotus
+en	/charmed
+en	/cheeronblue	/cheerob
+en	/cheerwaveyellow	/cheerwy	/cheerwave	/hiphophurray
+en	/cheerjumpred	/cheerjr	/cheerjump	/jumparound
+en	/straightface	/straight
+en	/smile
+en	/grin
+en	/smirk
+en	/taunt
+en	/shuteyes	/shut
+en	/sad
+en	/scared	/fear
+en	/amazed	/awe
+en	/ouch	/ow
+en	/annoyed	/annoy
+en	/alert
+en	/worried	/worry
+en	/biggrin
+en	/reflect
+en	/furrow
+en	/scoff
+en	/throw
+en	/changepose	/cpose
+en	/stepdance	/sdance
+en	/harvestdance	/hdance
+en	/balldance	/bdance
+en	/mandervilledance	/mdance
+en	/stroke		/pet
+en	/handover
+en	/bombdance
+en	/hurray		/huzzah
+en	/slap
+en	/hug
+en	/embrace
+en	/hildibrand	/hildy
+en	/fistbump	/fist	/fistbump	/brofist
+en	/thavdance	/tdance
+en	/golddance	/gdance
+en	/sundance		/sundropdance
+en	/battlestance	/bstance
+en	/victorypose	/vpose
+en	/backflip	/bflip
+en	/easterngreeting	/egreeting
+en	/eureka
+en	/mogdance
+en	/haurchefant	/hknight
+en	/easternstretch	/estretch	/easternstretch
+en	/easterndance	/edance
+en	/rangerpose1r	/rpose1r	/redrangerposea	/rrpa
+en	/rangerpose2r	/rpose2r	/blackrangerposea	/brpa
+en	/rangerpose3r	/rpose3r	/yellowrangerposea	/yrpa
+en	/wink	/rightwink	/rightwink	/wink
+en	/rangerpose1l	/rpose1l	/redrangerposeb	/rrpb
+en	/rangerpose2l	/rpose2l	/blackrangerposeb	/brpb
+en	/rangerpose3l	/rpose3l	/yellowrangerposeb	/yrpb
+en	/facepalm
+en	/zantetsuken	/ztk
+en	/flex
+en	/respect
+en	/sneer
+en	/prettyplease	/pplease
+en	/playdead	/pdead
+en	/iceheart
+en	/moonlift
+en	/dote
+en	/spectacles
+en	/songbird
+en	/waterfloat
+en	/waterflip
+en	/puckerup
+en	/powerup
+en	/easternbow	/ebow
+en	/squats
+en	/pushups
+en	/situps
+en	/breathcontrol
+en	/converse
+en	/concentrate
+en	/disturbed
+en	/simper
+en	/beam
+en	/attention
+en	/atease
+en	/box
+en	/ritualprayer
+en	/tremble
+en	/winded
+en	/aback
+en	/greet
+en	/boxstep			/2legit
+en	/sidestep
+en	/ultima
+en	/yoldance
+en	/splash
+en	/sweat			/tillyoubleed
+en	/shiver
+en	/elucidate
+en	/ponder			/makeyougohmmm
+en	/leftwink
+en	/getfantasy
+en	/popotostep
+en	/hum
+en	/confirm
+en	/scheme
+en	/endure
+en	/tomestone
+en	/heeltoe
+en	/goobbuedo			/mysterymachine
+en	/gratuity			/makeithail
+en	/fistpump
+en	/reprimand			/youknowyourname
+en	/sabotender
+en	/mandervillemambo	/mmambo
+en	/laliho
+en	/simulationm
+en	/simulationf
+en	/toast
+en	/lean
+en	/headache
+en	/snap
+en	/breakfast	/bread
+en	/read
+en	/insist
+en	/consider	/hmm
+en	/wasshoi
+en	/flowershower	/petals
+en	/flamedance
+en	/highfive	/hifive
+en	/guard
+en	/malevolence
+en	/beesknees
+en	/lalihop
+en	/eatriceball	/riceball
+en	/eatapple	/apple
+en	/wringhands
+en	/sweep	/broom
+en	/paintblack
+en	/paintred
+en	/paintyellow
+en	/paintblue
+en	/fakesmile
+en	/pantomime	/mime
+en	/vexed
+en	/shush	/shh
+en	/eatpizza	/pizza
+en	/clutchhead
+en	/eatchocolate	/choco
+en	/eategg	/egg
+en	/content
+en	/sheathe
+en	/draw
+en	/tea
+en	/determined
+en	/showright
+en	/showleft
+en	/deride	/pagaga
+en	/wow
+en	/eatpumpkincookie	/cookie
+en	/spirit
+en	/magictrick
+en	/littleladiesdance	/ladance
+en	/linkpearl
+en	/earwiggle
+en	/frighten
+en	/adventoflight	/advent
+en	/jumpforjoy1	/jj1
+en	/jumpforjoy2	/jj2
+en	/jumpforjoy3	/jj3
+en	/jumpforjoy4	/jj4
+en	/jumpforjoy5	/jj5
+en	/handtoheart
+en	/cheeronbright	/cheerow
+en	/cheerwaveviolet	/cheerwv
+en	/cheerjumpgreen	/cheerjg
+en	/allsaintscharm
+en	/lophop
+en	/reference
+en	/eatchicken
+en	/sundering	/exodus
+en	/slump
+en	/loveheart	/heart
+en	/humbletriumph	/waitforit
+en	/victoryreveal	/vreveal
+en	/fryegg
+en	/uchiwasshoi	/bigfan
+en	/attend
+en	/water
+en	/shakedrink
+en	/poseoftheunbound	/unbound
+en	/bouquet
+en	/blowbubbles
+en	/ohokaliy
+en	/visage
+en	/photograph
+en	/overreact
+en	/twirl
+en	/dazed
+en	/rage
+en	/tomescroll
+en	/study
+en	/breakdance	/breaking
+en	/gridaniansip
+en	/uldahnsip
+en	/lominsansip
+en	/gridaniangulp
+en	/uldahngulp
+en	/lominsangulp
+en	/limberup	/limber
+en	/drinkgreentea	/greentea
+en	/savortea
+en	/pen
+en	/blownaway
+en	/stomp
+en	/cheerrhythmred	/cheerrr
+en	/cheerlightyellow	/cheerly
+en	/delighted	/delight
+en	/runwaywalk	/runway
+en	/cheeronorange	/cheeroo
+en	/cheerwavepink	/cheerwp
+en	/cheerjumpindigo	/cheerji
+en	/carrybook
+en	/divinearm
+en	/divinedisk
+en	/divinetiara
+en	/cheerrhythmviolet	/cheerrv
+en	/cheerrhythmbright	/cheerrw
+en	/cheerlightblue	/cheerlb
+en	/cheerlightgreen	/cheerlg
+en	/navigate	/checkmap
+en	/magitype
+en	/cackle
+en	/conduct
+en	/eattaco	/taco
+en	/devourtaco
+en	/lookback
+de	/quickchat	/qchat	/schnellchat	/schat
+de	/cwlinkshell1	/cwl1	/weltenkontaktkreis1	/wkk1
+de	/cwlinkshell2	/cwl2	/weltenkontaktkreis2	/wkk2
+de	/cwlinkshell3	/cwl3	/weltenkontaktkreis3	/wkk3
+de	/cwlinkshell4	/cwl4	/weltenkontaktkreis4	/wkk4
+de	/cwlinkshell5	/cwl5	/weltenkontaktkreis5	/wkk5
+de	/cwlinkshell6	/cwl6	/weltenkontaktkreis6	/wkk6
+de	/cwlinkshell7	/cwl7	/weltenkontaktkreis7	/wkk7
+de	/cwlinkshell8	/cwl8	/weltenkontaktkreis8	/wkk8
+de	/dice		/zufall	/zuf
+de	/pvpteam	/pt
+de	/cwlinkshell	/cwl	/wkk
+de	/beginner	/b	/neuling	/neu
+de	/say	/s	/sagen
+de	/shout	/sh	/schreien	/schr
+de	/tell	/t	/flüstern	/fl
+de	/party	/p	/gruppe	/gr
+de	/linkshell	/l	/kreis	/kk
+de	/linkshell1	/l1	/kreis1	/kk1
+de	/linkshell2	/l2	/kreis2	/kk2
+de	/linkshell3	/l3	/kreis3	/kk3
+de	/linkshell4	/l4	/kreis4	/kk4
+de	/linkshell5	/l5	/kreis5	/kk5
+de	/linkshell6	/l6	/kreis6	/kk6
+de	/linkshell7	/l7	/kreis7	/kk7
+de	/linkshell8	/l8	/kreis8	/kk8
+de	/freecompany	/fc	/freiegesellschaft	/fg
+de	/yell	/y	/rufen	/ru
+de	/reply	/r	/antworten	/ant
+de	/alliance	/a	/allianz	/all
+de	/fishguide	/fg	/fischverzeichnis	/fischv
+de	/random		/würfeln
+de	/emote	/em
+fr	/quickchat	/qchat	/expressionfigée	/exfig
+fr	/cwlinkshell1	/cwl1	/linkshellim1	/lsim1
+fr	/cwlinkshell2	/cwl2	/linkshellim2	/lsim2
+fr	/cwlinkshell3	/cwl3	/linkshellim3	/lsim3
+fr	/cwlinkshell4	/cwl4	/linkshellim4	/lsim4
+fr	/cwlinkshell5	/cwl5	/linkshellim5	/lsim5
+fr	/cwlinkshell6	/cwl6	/linkshellim6	/lsim6
+fr	/cwlinkshell7	/cwl7	/linkshellim7	/lsim7
+fr	/cwlinkshell8	/cwl8	/linkshellim8	/lsim8
+fr	/dice		/dé
+fr	/pvpteam	/pt	/équipejcj	/éj
+fr	/cwlinkshell	/cwl	/linkshellim	/lsim
+fr	/beginner	/b	/novice	/n
+fr	/say	/s	/dire	/d
+fr	/shout	/sh	/hurler	/h
+fr	/tell	/t	/murmurer	/msg
+fr	/party	/p	/chatéq	/gr
+fr	/linkshell	/l	/linkshell	/ls
+fr	/linkshell1	/l1	/linkshell1	/ls1
+fr	/linkshell2	/l2	/linkshell2	/ls2
+fr	/linkshell3	/l3	/linkshell3	/ls3
+fr	/linkshell4	/l4	/linkshell4	/ls4
+fr	/linkshell5	/l5	/linkshell5	/ls5
+fr	/linkshell6	/l6	/linkshell6	/ls6
+fr	/linkshell7	/l7	/linkshell7	/ls7
+fr	/linkshell8	/l8	/linkshell8	/ls8
+fr	/freecompany	/fc	/compagnielibre	/cl
+fr	/yell	/y	/crier	/cri
+fr	/reply	/r	/répondre
+fr	/alliance	/a	/all
+fr	/random		/dés
+fr	/clearlog	/cl	/effacerlog	/efflog
+fr	/emote	/em	/cmdémotion

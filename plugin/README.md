@@ -2,8 +2,8 @@
 
 Refs #4. A minimal Dalamud plugin that dumps the local character's crafting-log completion,
 other unlock state, and every inventory container to a JSON file while the game is running.
-It has no UI. It exists so the rest of this repo can read game state from a file instead of
-from the game process.
+It exists so the rest of this repo can read game state from a file instead of
+from the game process. Its only UI is the [status window](#status-window) and the hover advice line.
 
 Status: **builds clean against Dalamud 15.0.3.5 (API level 15).** Versions 0.1.0.0, 0.2.0.0 (job levels, gearsets, current class/level), 0.3.0.0 (automation triggers), 0.4.0.0 (armoire and glamour dresser), 0.5.0.0 (the game's Recommended Gear picks), 0.6.0.0 (filled outfit slots), 0.7.0.0 (the `progress` section), and 0.8.0.0 (`unlockItems`) all ran in-game. Version 0.9.0.0 (#42) only keeps an
 armoire read that covers the whole armoire and marks it `complete`. Version 0.9.1.0 keeps a retainer's
@@ -20,7 +20,9 @@ whole hover verdict inside the game window (below). Version 0.11.6.0 makes `sadd
 until the saddlebag is opened (0.11.4.0 and 0.11.5.0 wrote true from login). Version 0.12.0.0 renames the plugin from
 `CraftingLogDump` to `InventoryAdvisor` and its command from `/logdump` to `/invadvisor`. Version 0.12.1.0 places the
 hover verdict line beside the selected item when navigating with the keyboard or controller cursor while keeping mouse
-hover unchanged; it is the current version.
+hover unchanged. Version 0.13.0.0 adds the status window and `/invadvisor help`, and reads hover advice for gear
+from the same `verdicts.json`. Version 0.13.1.0 makes `command.txt` refuse chat commands
+([which ones](#automation-triggers-use-an-object-run-a-text-command-0300-opt-in-since-01100)); it is the current version.
 
 ## What it writes
 
@@ -34,7 +36,7 @@ Three files in the plugin's config folder,
 | `stored.json` | when the armoire or glamour dresser is loaded, and after Recommended Gear is collected | the last armoire, dresser and Recommended Gear snapshot per character (0.4.0.0+), re-emitted in `state.json` |
 
 Since 0.11.0.0 (#15) it also writes `config.json` there, only when you run `/invadvisor triggers on` or `off`,
-or `/invadvisor verdicts on` or `off`.
+or `/invadvisor verdicts on` or `off`, or change **Show advice** in the [status window](#status-window).
 
 Since 0.11.3.0 (#16), if `verdicts.json` is present in the same folder (written atomically by `python advisor/advisor.py verdicts`
 or `cleanup --verdicts`), the plugin watches it for changes (never parsing per frame), reads `IGameGui.HoveredItem`
@@ -56,7 +58,7 @@ trigger files in the same folder, each deleted as soon as it is read:
 | --- | --- | --- |
 | `open_recipe.txt` | a Recipe row id | opens the game's own Recipe Note on it ([test hook](#test-hook-open-a-recipe-in-the-games-own-recipe-note)) |
 | `interact.txt` | an object name, e.g. `Summoning Bell` | interacts with the nearest one ([automation triggers](#automation-triggers-use-an-object-run-a-text-command-0300-opt-in-since-01100)) |
-| `command.txt` | one text command starting with `/` | runs it as if typed into chat ([automation triggers](#automation-triggers-use-an-object-run-a-text-command-0300-opt-in-since-01100)) |
+| `command.txt` | one text command starting with `/` | runs it as if typed into chat, except chat commands, which are refused ([automation triggers](#automation-triggers-use-an-object-run-a-text-command-0300-opt-in-since-01100)) |
 | `login.txt` | a character name (or the start of it), e.g. `Fixture` | at character select: clicks that character and answers Yes to "Log in?" (0.8.1.0, #59) |
 
 All the files it writes are written atomically (write `*.tmp`, then move over the target), so a reader never sees
@@ -64,6 +66,15 @@ a half-written file.
 
 The interval is the `WriteIntervalSeconds` constant at the top of `Plugin.cs`. Nothing is written
 while logged out or on the title screen (`IClientState.IsLoggedIn` false or no local player).
+
+## Status window
+
+**Open** and **Settings** (the cog) on Inventory Advisor in `/xlplugins` open the same window. It shows how many items
+were last saved and when; whether `verdicts.json` is loaded, missing or unreadable, with the command that makes it;
+and whether the saddlebag (since login), each retainer, the armoire (a complete read) and the glamour dresser have
+been read. Retainers not opened yet are named once the game has loaded the retainer list (after using a summoning
+bell). Its one setting is **Show advice**, the same as `/invadvisor verdicts on|off`; **Copy** only puts the command on
+the clipboard. Advice marked for another character is neither shown on hover nor counted as current.
 
 ## `/invadvisor`
 
@@ -75,6 +86,8 @@ Forces an immediate write and prints one chat line, e.g.
 `/invadvisor recommend` asks the game's Equip Recommended Gear for every class and job again (it
 normally runs by itself about 10 seconds after the armoury chest or equipped gear stops changing),
 then writes state.json and prints a line when done. See `recommended` below.
+
+`/invadvisor help` lists the commands in chat and writes nothing.
 
 `/invadvisor triggers` says whether the automation trigger files are on; `/invadvisor triggers on` and
 `/invadvisor triggers off` turn them on or off and save that in `config.json`. These three work at any time, logged in
@@ -334,8 +347,8 @@ To turn them on, on a machine whose owner has agreed to it
 - with the game closed, write `{"enableAutomationTriggers": true}` to
   `%APPDATA%\XIVLauncher\pluginConfigs\InventoryAdvisor\config.json`. The plugin reads this file only when it loads.
 
-`config.json` holds only that setting. A missing file, a file that can't be read, or anything but `true` means off;
-the property name may be in any case. The command writes it atomically and, if it can't, leaves the setting as it
+`config.json` holds that setting and `showHoverVerdicts`. For the triggers, a missing file, a file that can't be read, or
+anything but `true` means off; the property names may be in any case. The command writes it atomically and, if it can't, leaves the setting as it
 was and says so in chat. When triggers are turned on with the command, any trigger file written while they were off
 is removed without being acted on (the log names each one), so an old request never runs late. Turning them off
 also drops an interaction or login that is still in progress.
@@ -348,8 +361,19 @@ mouse click on a crowded summoning bell selects the players standing on it.
   it had been clicked. Nothing happens when none is nearby; the Dalamud log says so.
 - `command.txt`: one text command starting with `/`, for example `/saddlebag`, `/invadvisor` or
   `/shutdown`. It runs through `UIModule.ProcessChatBoxEntry`, exactly as if typed into chat, so
-  commands that ask for confirmation still show their dialog. Anything not starting with `/` is
-  refused, so nothing can be said to other players this way.
+  commands that ask for confirmation still show their dialog. It cannot send chat, because a line sent to
+  other players by a program is a risk for the player's account, and no setting changes that (0.13.1.0; before,
+  only lines not starting with `/` were refused). Refused, under every name the game's own command list gives
+  them in the client's language:
+  - messages: `/say`, `/yell`, `/shout`, `/tell`, `/reply`, `/party`, `/alliance`, `/freecompany`, `/pvpteam`,
+    `/novice` (`/beginner`), `/linkshell` and `/cwlinkshell` with their numbered forms, and `/quickchat`;
+  - `/emote` (`/em`), which sends your own words, and the rolls `/dice` and `/random`;
+  - a file that is not one line starting with `/`.
+
+  Every other command runs, including `/echo`, which only you see, and emotes such as `/wave`. A command that
+  belongs to another plugin runs too, and this plugin cannot tell what that one does with it: a SomethingNeedDoing
+  macro that sends chat still would. A refused chat command is one warning in `dalamud.log`, with the message left out:
+  `command.txt refused, /tell sends chat to other players, which this file never does`.
 
 Both write a line to `dalamud.log` (`Interacted with ...`, `Ran text command ...`). Since 0.8.1.0 (#55) `interact.txt` targets the object first, interacts without the line-of-sight check, and logs `Interacted with ... ; the game shows it open` only once the game reports an Occupied state (a Summoning Bell sets OccupiedSummoningBell). If nothing opens within 3 seconds it tries the game's `OpenObjectInteraction` once, and if that fails too it logs a warning that the game refused, with the return value. Before 0.8.1.0 the success line was written whether or not anything opened. Checked on Dalamud 15.0.3.7, game 2026.10.06 (2026-10-15): the bell opened 3 times out of 3 from 3.6 yalms with the game in the background, and was refused from 8.2 yalms (out of range).
 

@@ -1,6 +1,8 @@
 """Offline tests for advisor/bagmess.py (#33). Run with:  python -m pytest advisor"""
 from __future__ import annotations
 
+from advisor import conftest  # noqa: F401  (keep first, see conftest.py)
+
 import csv
 import json
 from pathlib import Path
@@ -580,6 +582,7 @@ def test_only_the_filled_slots_of_a_partial_outfit_count():
     assert len(ps) == 3 and all(p.unverified for p in ps)
     v, _ = run(ps, data, {"PLD": 90})
     assert all(x.action == bm.STORED for x in v.values())
+    assert bm.hover_entries(list(v.values()), data, None) == {}   # hover must not say a slot nobody saw is stored
 
 
 def test_the_glamour_command_takes_an_outfit_name(sheets, tmp_path, monkeypatch, capsys):
@@ -707,7 +710,7 @@ def test_kept_gear_is_never_an_action_or_ask_and_is_named_once():
     for show in (False, True):
         report = bm.format_report(list(v.values()), [], data, [], [], show, False)
         assert report.count("Keepsake Gloves") == 1 and report.count("Quest Pickaxe") == 1
-        assert "kept (advisor bagmess keep): Best Hat, Keepsake Gloves, Quest Pickaxe x2" in report
+        assert "kept: Best Hat, Keepsake Gloves, Quest Pickaxe x2" in report
         assert "Stray Gloves" in report and "ASK" in report
     report = bm.format_report(list(v.values()), [], data, [], [], False, False)
     assert "2 pieces kept (best, recipe or relic) are not listed" in report     # the sword and gloves, not the kept ones
@@ -896,8 +899,19 @@ def test_run_bagmess_end_to_end(sheets, tmp_path, monkeypatch, capsys):
     assert "BAG MESS, the order every piece is checked in" in text
     assert "Artifact Helm" in text and "ARMOIRE" in text
     assert "Paladin (PLD 50), Head: New Helm (i50, Bags)" in text
-    rows = {r["name"]: r for r in json.loads(out_json.read_text(encoding="utf-8"))["pieces"]}
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
+    rows = {r["name"]: r for r in payload["pieces"]}
     assert rows["New Helm"]["action"] == "KEEP"
+    assert payload["meta"]["mode"] == "bagmess"
+    # TOF-30: the legend's commands are ones a player can paste, and --json works with --explain and --no-table
+    assert 'advisor.py bagmess --explain "ITEM NAME"' in text and "advisor bagmess" not in text
+    for extra in (["--explain", "New Helm"], ["--no-table"]):
+        out_json.unlink()
+        assert bm.run_bagmess(["--state", str(sp), "--no-market", "--answers", str(tmp_path / "g.json"),
+                               "--json", str(out_json), *extra]) == 0
+        assert json.loads(out_json.read_text(encoding="utf-8"))["pieces"] == payload["pieces"]
+        printed = capsys.readouterr().out
+        assert ("New Helm" in printed) == (extra[0] == "--explain")
     assert rows["Artifact Helm"]["action"] == "ARMOIRE"
     assert rows["Old Helm"]["action"] == "EXPERT"
     assert rows["Old Helm"]["side"] == ["convert to materia (100% spiritbond)", "retrieve 1 materia first"]
@@ -928,7 +942,7 @@ def test_keep_command_round_trip_and_the_next_run_keeps_it(sheets, tmp_path, mon
     assert adv.load_keep(keep) == {5, 100}
     assert bm.run_bagmess(["keep", "Helm", "--keep-file", str(keep)]) == 1      # three match
     assert bm.run_bagmess(["keep", "Boiled Egg", "--keep-file", str(keep)]) == 1   # not gear
-    assert "use `advisor cleanup keep`" in capsys.readouterr().err
+    assert 'advisor.py cleanup keep "ITEM NAME"' in capsys.readouterr().err
     assert bm.run_bagmess(["keep", "--list", "--keep-file", str(keep)]) == 0
     assert capsys.readouterr().out.strip() == "kept gear: Old Helm"
 
@@ -941,14 +955,14 @@ def test_keep_command_round_trip_and_the_next_run_keeps_it(sheets, tmp_path, mon
     args = ["--state", str(sp), "--no-market", "--no-legend", "--answers", str(tmp_path / "g.json"), "--keep-file", str(keep)]
     assert bm.run_bagmess(args) == 0
     text = capsys.readouterr().out
-    assert "kept (advisor bagmess keep): Old Helm" in text and "EXPERT" not in text
+    assert "kept: Old Helm" in text and "EXPERT" not in text
 
     assert bm.run_bagmess(["unkeep", "old helm", "--keep-file", str(keep)]) == 0
     assert adv.load_keep(keep) == {5}
     assert "Old Helm: no longer kept" in capsys.readouterr().out
     assert bm.run_bagmess(args) == 0
     text = capsys.readouterr().out
-    assert "EXPERT" in text and "kept (advisor bagmess keep)" not in text
+    assert "EXPERT" in text and "kept: " not in text
 
 
 def test_advisor_dispatches_bagmess(monkeypatch):
@@ -1043,3 +1057,141 @@ def test_bagmess_warns_when_saddlebag_not_read_and_not_when_read_empty(sheets, t
         {"container": "SaddleBag1", "slot": 0, "itemId": 101, "quantity": 1}
     ])
     assert not any("WARNING:" in ln for ln in bm.header_lines(with_saddle, {"PLD": 50}, "x", None, now=now))
+
+
+def test_bagmess_takes_cleanups_keep_spellings(sheets, tmp_path, monkeypatch, capsys):
+    """TOF-30: keep list and keep forget work for gear as they do for materials."""
+    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda *a, **k: sheets)
+    opts = ["--keep-file", str(tmp_path / "keep.json")]
+    assert adv.run(["bagmess", "keep", "Old Helm", *opts]) == 0
+    capsys.readouterr()
+    assert adv.run(["bagmess", "keep", "list", *opts]) == 0
+    assert capsys.readouterr().out.strip() == "kept gear: Old Helm"
+    assert adv.run(["bagmess", "keep", "forget", "Old Helm", *opts]) == 0
+    assert adv.load_keep(tmp_path / "keep.json") == set()
+
+
+def _verdicts_with_gear(sheets, tmp_path, monkeypatch, **change):
+    """advisor verdicts over the synthetic fixture plus a little gear: (exit code, verdicts.json)."""
+    from advisor import test_advisor as ta
+    ta.write_mini_sheets(tmp_path / "cache" / "csv")
+    monkeypatch.setattr(adv, "fetch_sheet_text", lambda name: (_ for _ in ()).throw(RuntimeError(f"offline: {name}")))
+    state = json.loads(ta.FIXTURE.read_text(encoding="utf-8"))
+    state["jobLevels"] = {"GLA": 50, "PLD": 50, "ARM": 35}
+    state["armoire"] = {"seenAt": "2026-09-27T17:00:00Z", "complete": True, "items": []}
+    state["inventory"] += [
+        {"container": "ArmoryHead", "slot": 0, "itemId": 101, "quantity": 1},          # New Helm, best
+        {"container": "Inventory3", "slot": 0, "itemId": 101, "quantity": 1},          # a second New Helm
+        {"container": "Inventory3", "slot": 1, "itemId": 100, "quantity": 1},          # Old Helm, green
+    ]
+    state.update(change)
+    sp = tmp_path / "state.json"
+    sp.write_text(json.dumps(state), encoding="utf-8")
+    out = tmp_path / "verdicts.json"
+    rc = adv.run(["verdicts", "--state", str(sp), "--cache-dir", str(tmp_path / "cache"), "--no-market",
+                  "--no-positions", "--no-shops", "--keep-file", str(tmp_path / "none.json"),
+                  "--answers", str(tmp_path / "g.json"), "--out", str(out)])
+    return rc, json.loads(out.read_text(encoding="utf-8"))["verdicts"]
+
+
+def test_verdicts_export_carries_gear_beside_materials(sheets, tmp_path, monkeypatch):
+    """Hovering gear shows bagmess's advice, and a spare never hides the kept copy."""
+    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda *a, **k: sheets)
+    rc, verdicts = _verdicts_with_gear(sheets, tmp_path, monkeypatch)
+    assert rc == 0
+    assert verdicts["100:nq"] == {"itemId": 100, "hq": False, "name": "Old Helm", "action": "EXPERT",
+                                  "summary": "EXPERT: green: 250 seals", "marketMin": None}
+    assert verdicts["101:nq"]["action"] == "KEEP"
+    assert verdicts["101:nq"]["summary"] == ("2 copies differ. KEEP 1 (Armoury Head): best for PLD 50"
+                                             " | DESYNTH 1 (Bags): as ARM")
+    assert verdicts["5540:nq"]["name"] == "Obsidian" and verdicts["5540:nq"]["action"] == "LIST"
+
+
+def test_hover_line_keeps_a_stored_copy_beside_its_carried_spare():
+    """Hovering must not advise handing in without naming the stored copy."""
+    data = make_data(gear(1, "Artifact Helm", 50, 50, TANKS, rarity=2, price_low=5),
+                     gear(9, "Best Helm", 90, 50, TANKS), armoire={1})
+    v, _ = run([piece(0, 1, "Armoire"), piece(1, 1, "Inventory1"), piece(9, 9)], data, {"PLD": 55})
+    entry = bm.hover_entries(list(v.values()), data, None)["1:nq"]
+    assert entry["action"] == bm.STORED
+    assert entry["summary"] == ("2 copies differ. STORED 1 (Armoire): stays in the armoire"
+                                " | EXPERT 1 (Bags): green: 500 seals")
+
+
+@pytest.mark.parametrize("change, missing", [({"errors": ["gearsets"]}, "gear sets"),
+                                             ({"errors": ["jobLevels"]}, "job levels"),
+                                             ({"completedRecipes": None}, "crafting recipes")])
+def test_verdicts_export_will_not_advise_disposal_on_a_failed_keep_check(sheets, tmp_path, monkeypatch,
+                                                                         change, missing):
+    """A section the plugin could not read must not cost needed gear."""
+    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda *a, **k: sheets)
+    rc, verdicts = _verdicts_with_gear(sheets, tmp_path, monkeypatch, **change)
+    assert rc == 0
+    assert verdicts["100:nq"]["action"] == "ASK"
+    assert verdicts["100:nq"]["summary"].startswith(f"NOT CHECKED ({missing}), do not get rid of it yet. ")
+
+
+@pytest.mark.parametrize("command", [["verdicts", "--out"], ["cleanup", "--verdicts"]])
+def test_an_armoury_only_snapshot_still_replaces_the_advice(sheets, tmp_path, monkeypatch, command):
+    """Old advice must not stay when only armoury gear is left."""
+    from advisor import test_advisor as ta
+    ta.write_mini_sheets(tmp_path / "cache" / "csv")
+    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda *a, **k: sheets)
+    state = {"writtenAt": "2026-09-27T18:00:00Z", "jobLevels": {"PLD": 50}, "completedRecipes": [], "retainers": {},
+             "character": {"contentId": 18000000000000001},
+             "inventory": [{"container": "ArmoryHead", "slot": 0, "itemId": 101, "quantity": 1}]}
+    sp = tmp_path / "state.json"
+    sp.write_text(json.dumps(state), encoding="utf-8")
+    out = tmp_path / "verdicts.json"
+    rc = adv.run([command[0], "--state", str(sp), "--cache-dir", str(tmp_path / "cache"), "--no-market",
+                  "--no-positions", "--no-shops", "--no-table", "--keep-file", str(tmp_path / "none.json"),
+                  "--answers", str(tmp_path / "g.json"), command[1], str(out)])
+    assert rc == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["verdicts"]["101:nq"]["action"] == "KEEP"
+    assert payload["characterContentId"] == "18000000000000001"
+
+
+def test_verdicts_export_reads_the_snapshot_once(sheets, tmp_path, monkeypatch):
+    """The plugin rewrites state.json while the export runs."""
+    load_static = adv.load_static
+
+    def rewrite_then_load(csv_dir):   # between the materials' read of the dump and the gear's
+        (tmp_path / "state.json").write_text("{}", encoding="utf-8")
+        return load_static(csv_dir)
+    monkeypatch.setattr(adv, "load_static", rewrite_then_load)
+    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda *a, **k: sheets)
+    rc, verdicts = _verdicts_with_gear(sheets, tmp_path, monkeypatch)
+    assert rc == 0 and verdicts["101:nq"]["action"] == "KEEP"
+
+
+def test_verdicts_export_downloads_each_sheet_once_on_refresh(sheets, tmp_path, monkeypatch):
+    """--refresh-static must not fetch the shared sheets again for gear."""
+    from advisor import test_advisor as ta
+    source = tmp_path / "source"
+    ta.write_mini_sheets(source)
+    fetched = []
+
+    def serve(name):
+        fetched.append(name)
+        path = source / f"{name}.csv"
+        return (path if path.exists() else sheets / f"{name}.csv").read_text(encoding="utf-8") \
+            if path.exists() or (sheets / f"{name}.csv").exists() else "#\n"
+    monkeypatch.setattr(adv, "fetch_sheet_text", serve)
+    sp = tmp_path / "state.json"
+    sp.write_text(ta.FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
+    assert adv.run(["verdicts", "--state", str(sp), "--cache-dir", str(tmp_path / "cache"), "--no-market",
+                    "--no-positions", "--no-shops", "--refresh-static", "--keep-file", str(tmp_path / "none.json"),
+                    "--answers", str(tmp_path / "g.json"), "--out", str(tmp_path / "v.json")]) == 0
+    assert "Cabinet" in fetched and sorted(fetched) == sorted(set(fetched))
+
+
+def test_verdicts_export_keeps_materials_when_gear_sheets_are_missing(sheets, tmp_path, monkeypatch, capsys):
+    """Agents already read the material lines; a failed gear download must not take them away."""
+    def offline(*a, **k):
+        raise RuntimeError("no network")
+    monkeypatch.setattr(bm, "ensure_gear_sheets", offline)
+    rc, verdicts = _verdicts_with_gear(sheets, tmp_path, monkeypatch)
+    assert rc == 0
+    assert "101:nq" not in verdicts and verdicts
+    assert "gear is left out of verdicts.json (no network)" in capsys.readouterr().err
