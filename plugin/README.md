@@ -22,7 +22,10 @@ until the saddlebag is opened (0.11.4.0 and 0.11.5.0 wrote true from login). Ver
 hover verdict line beside the selected item when navigating with the keyboard or controller cursor while keeping mouse
 hover unchanged. Version 0.13.0.0 adds the status window and `/invadvisor help`, and reads hover advice for gear
 from the same `verdicts.json`. Version 0.13.1.0 makes `command.txt` refuse chat commands
-([which ones](#automation-triggers-use-an-object-run-a-text-command-0300-opt-in-since-01100)); it is the current version.
+([which ones](#automation-triggers-use-an-object-run-a-text-command-0300-opt-in-since-01100)). Version 0.14.0.0 packs the
+advisor and embeddable Python 3.13 into the plugin zip, adds the in-game **Refresh advice** button, `/invadvisor refresh`,
+the **Look up market prices** toggle, the first-install three-step window, version-mismatch notices, and `advisor.cmd` in
+the config folder. The window also includes the **To do** list and answer buttons.
 
 ## What it writes
 
@@ -35,8 +38,12 @@ Three files in the plugin's config folder,
 | `retainers.json` | whenever a retainer's inventory was read | just the `retainers` map, so it survives restarts |
 | `stored.json` | when the armoire or glamour dresser is loaded, and after Recommended Gear is collected | the last armoire, dresser and Recommended Gear snapshot per character (0.4.0.0+), re-emitted in `state.json` |
 
-Since 0.11.0.0 (#15) it also writes `config.json` there, only when you run `/invadvisor triggers on` or `off`,
-or `/invadvisor verdicts on` or `off`, or change **Show advice** in the [status window](#status-window).
+Since 0.11.0.0 (#15) it also writes `config.json` there, holding `enableAutomationTriggers` (default `false`),
+`showHoverVerdicts` (default `true`), `lookUpMarketPrices` (default `true`, since 0.14.0.0), and `welcomeWindowShown`
+(default `false`, set to `true` after the first-install window opens once, since 0.14.0.0).
+
+Since 0.14.0.0 it also writes `advisor.cmd` atomically in the config folder on load, pointing at the installed plugin's
+packed `python\python.exe` and `advisor\advisor.py` by relative path (`%~dp0...`) and forwarding arguments and exit codes.
 
 Since 0.11.3.0 (#16), if `verdicts.json` is present in the same folder (written atomically by `python advisor/advisor.py verdicts`
 or `cleanup --verdicts`), the plugin watches it for changes (never parsing per frame), reads `IGameGui.HoveredItem`
@@ -69,12 +76,22 @@ while logged out or on the title screen (`IClientState.IsLoggedIn` false or no l
 
 ## Status window
 
-**Open** and **Settings** (the cog) on Inventory Advisor in `/xlplugins` open the same window. It shows how many items
-were last saved and when; whether `verdicts.json` is loaded, missing or unreadable, with the command that makes it;
-and whether the saddlebag (since login), each retainer, the armoire (a complete read) and the glamour dresser have
-been read. Retainers not opened yet are named once the game has loaded the retainer list (after using a summoning
-bell). Its one setting is **Show advice**, the same as `/invadvisor verdicts on|off`; **Copy** only puts the command on
-the clipboard. Advice marked for another character is neither shown on hover nor counted as current.
+**Open** and **Settings** (the cog) on Inventory Advisor in `/xlplugins` open the same window. On a first install
+(when neither `config.json` nor `state.json` exists yet), the window opens automatically once and shows three
+getting-started steps (open your storage, press **Refresh advice**, hover an item). It shows **Refresh advice** (saves `state.json`, then runs the packed
+`python.exe` with `verdicts` off-thread, hidden, at low priority, one at a time, with a 180-second timeout, and stopped
+when the plugin unloads), progress and plain result/error messages, how many items were last saved and when, whether
+`verdicts.json` is loaded, missing, unreadable or made by another advisor version, and whether the saddlebag (since
+login), each retainer (with when it was last read), the armoire (a complete read) and the glamour dresser have been read. Retainers not opened yet
+are named once the game has loaded the retainer list (after using a summoning bell). Its settings are **Show advice**
+(the same as `/invadvisor verdicts on|off`) and **Look up market prices** (on by default; passes `--no-market` when off),
+with a plain note explaining what goes online on a press. Nothing runs or goes online without a press, and Refresh never
+writes a trigger file or sends game input. Advice marked for another character is neither shown on hover nor counted as
+current.
+
+**To do** groups the same cached `verdicts.json` entries by action, independently of the hover toggle. It shows `quantity` and `where` when available. The item sheet's equip slot selects `bagmess` for gear or `cleanup` for materials. The buttons run `keep ID` or `unkeep ID` under that command, or `bagmess glamour yes|no ID` for `ASK`. A successful answer keeps the same single-flight reservation through a new snapshot and refresh, including the current market setting. No answer acts on the game.
+
+Each `state.json` includes `keep` (item IDs) and `glamour` (`yes` and `no` ID arrays) from the advisor's local files. These are copies for [synced reports](../advisor/SCRIPTING.md#verdictsjson-output), not another place to edit answers.
 
 ## `/invadvisor`
 
@@ -82,6 +99,9 @@ the clipboard. Advice marked for another character is neither shown on hover nor
 
 Forces an immediate write and prints one chat line, e.g.
 `[Inventory Advisor] Wrote state.json: 812 items, 2410 recipes, 611 gathered, 402 fish, 118 mounts, 240 minions, 310 orchestrion, 12 master books, 31 job levels, 18 gearsets, 2 retainers.`
+
+`/invadvisor refresh` saves `state.json` and starts the packed advisor (`verdicts`) off-thread, respecting the **Look up
+market prices** setting, and prints the result or error in chat when finished.
 
 `/invadvisor recommend` asks the game's Equip Recommended Gear for every class and job again (it
 normally runs by itself about 10 seconds after the armoury chest or equipped gear stops changing),
@@ -238,9 +258,7 @@ are left out.
 container, SaddleBag1/2 and PremiumSaddleBag1/2. Empty slots are skipped. Retainer containers
 are never mixed into `inventory`.
 
-`retainers` is only updated while a retainer's containers are actually loaded (retainer window
-open: `RetainerManager.GetActiveRetainer()` is non-null and the `RetainerPage1` container reports
-`IsLoaded`). Each retainer seen is kept in memory and re-emitted on every write, and persisted to
+`retainers` is only updated while a retainer is genuinely summoned at a summoning bell (`ConditionFlag.OccupiedSummoningBell` is set, the bell's `RetainerList` window is closed, `RetainerManager.GetActiveRetainer()` is non-null, and `RetainerPage1` reports `IsLoaded`), plus one final flush on dismissal if items or market prices changed before the 30 s write. Each retainer seen is kept in memory and re-emitted on every write, and persisted to
 `retainers.json`, so after visiting each retainer once the file lists all of them. Saddlebag
 containers likewise only have data after the saddlebag has been opened since login, and keep it until logout.
 `saddlebagLoaded` says whether that has happened, so an opened-and-empty saddlebag is distinguished from one
@@ -274,8 +292,7 @@ inventory (bags, armoury, crystals, saddlebag; gil is left out). The write then 
 items moved: <n> kinds of item, <before> -> <after> items in its pages`. A later read that changed items the player
 did not move (a market sale, say) is saved when her pages are within 3 of the count. Opening her again, or another
 retainer, starts these checks over. Every retainer read that is not saved logs a warning, never an information line,
-and so does a later save that only passed because her pages were 1 to 3 off the count. A write where nothing changed
-on her since her last save (every 30 s once her window has closed, for example) logs nothing at information level.
+and so does a later save that only passed because her pages were 1 to 3 off the count. A write where nothing changed on her since her last save in the same open session logs nothing at information level, keeps her existing `seenAt`, and does not rewrite `retainers.json`. Once she is dismissed back to `RetainerList` or after leaving the bell, automatic writes and manual refreshes preserve her last genuine `seenAt` so the status window ages naturally instead of staying at `just now`. Reopening the same retainer at a later bell visit updates `seenAt` again and restarts the first-read checks.
 
 `inventory` and `completedRecipes` are the must-haves: if either throws, the write is skipped and
 the error is logged. The six unlock lists, `jobLevels` (with `jobLevelsById`), `gearsets`, the
@@ -314,11 +331,12 @@ See [INSTALL.md](../INSTALL.md) for full build, Dalamud dev-plugin setup, and re
 The plugin has run in game since 2026-09-17. Checked in the 2026-09-29 dump: every service
 resolves and every section is written with `errors` empty.
 
-`IsLoaded` on `RetainerPage1` does not flip back to false when the retainer window closes. The
-last retainer opened keeps being re-read on every write until another retainer is opened (on
-2026-09-29 Kitaret's `seenAt` matched the final write at logout, long after she was dismissed).
-This is harmless: the containers still hold that retainer's items, which cannot change without
-opening her again.
+`IsLoaded` on `RetainerPage1` does not flip back to false when the retainer window closes, and
+`RetainerManager.GetActiveRetainer()` keeps returning the last selected retainer after dismissal
+(earlier versions re-read and re-stamped that retainer on every automatic write until another
+retainer was opened, leaving the status window stuck at `just now`). The plugin now gates retainer
+reads on an active summoning-bell session (`OccupiedSummoningBell` with `RetainerList` closed) and
+keeps `seenAt` unchanged across post-dismissal writes and unchanged polls while open.
 
 Not measured: the per-write cost of iterating the Recipe sheet.
 

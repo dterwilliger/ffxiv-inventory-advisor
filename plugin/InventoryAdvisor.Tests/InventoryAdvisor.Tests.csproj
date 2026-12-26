@@ -16,7 +16,16 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\InventoryAdvisor\AdvisorRefreshRunner.cs" />
+    <Compile Include="..\InventoryAdvisor\AdvisorWrapper.cs" />
     <Compile Include="..\InventoryAdvisor\CommandTrigger.cs" />
+    <Compile Include="..\InventoryAdvisor\Models.cs" />
+    <Compile Include="..\InventoryAdvisor\VerdictReader.cs" />
+    <Compile Include="..\InventoryAdvisor\RetainerStatusText.cs" />
+    <Compile Include="..\InventoryAdvisor\RetainerMoves.cs" />
+    <Compile Include="..\InventoryAdvisor\TransientOpens.cs" />
+    <Compile Include="..\InventoryAdvisor\RetainerBellSession.cs" />
+    <Compile Include="..\InventoryAdvisor\RetainerSnapshotMerger.cs" />
     <Content Include="text-commands.tsv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -394,7 +394,8 @@ def run_coffers(argv: list[str]) -> int:
         return 2
     with open(state_path, encoding="utf-8-sig") as f:
         state = json.load(f)
-    csv_dir = bm.ensure_gear_sheets(args.cache_dir, refresh=args.refresh_static)
+    gv = str(state.get("gameVersion") or "").strip()
+    csv_dir = bm.ensure_gear_sheets(args.cache_dir, refresh=args.refresh_static, game_version=gv)
     data = bm.load_gear(csv_dir)
     cdata = load_coffers(csv_dir, data)
     pieces = bm.pieces_from_state(state, data)

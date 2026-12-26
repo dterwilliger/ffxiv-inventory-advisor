@@ -627,7 +627,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="offline mode: skip Universalis lookups")
     p.add_argument("--fresh", action="store_true",
                    help="bypass the 15-minute live market cache")
-    p.add_argument("--keep-file", type=Path, default=adv.DEFAULT_KEEP,
+    p.add_argument("--keep-file", type=Path, default=None,
                    help=f"items you keep (default: {adv.DEFAULT_KEEP})")
     p.add_argument("--slots", type=int, default=None,
                    help="how many listing candidates to show (default: the free slots)")
@@ -649,9 +649,9 @@ def run_market(argv: list[str]) -> int:
         adv.log(f"state.json not found at {state_path}; pass --state")
         return 2
     inv = adv.load_state(state_path)
-    csv_dir = adv.ensure_sheets(args.cache_dir, refresh=args.refresh_static)
+    csv_dir = adv.ensure_sheets(args.cache_dir, refresh=args.refresh_static, game_version=inv.game_version)
     data = adv.load_static(csv_dir)
-    keep_ids = adv.load_keep(args.keep_file)
+    keep_ids = adv.report_keep(args.keep_file, inv.raw)
 
     scope = args.world or inv.world or adv.DEFAULT_SCOPE
     marketable: set[int] | None = None

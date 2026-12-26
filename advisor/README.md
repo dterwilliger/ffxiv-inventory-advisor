@@ -35,7 +35,7 @@ Options for `cleanup` and `plan`:
 | `--keep-file PATH` | your keep answers (default `keep.json` in [your files folder](#your-files)) |
 | `--all-recipes` | old rule: every recipe counts, not just the level-by-level crafting log |
 | `--itemodr PATH`, `--no-positions` | where ITEMODR.DAT is for on-screen positions, or leave positions out |
-| `--cache-dir DIR`, `--refresh-static` | where sheets and prices are cached; re-download the sheets after a patch |
+| `--cache-dir DIR`, `--refresh-static` | where sheets and prices are cached; force re-downloading sheets (snapshot commands also refresh automatically when `gameVersion` changes; `shops` reads no snapshot and still needs `--refresh-static`) |
 | `--json PATH`, `--csv PATH`, `--no-table` | also write JSON (and CSV, cleanup only); do not print |
 | `--verdicts [PATH]` | cleanup only: also write `verdicts.json` atomically (default: the plugin's config folder) |
 | `--layout PATH` | plan only: the [storage layout](#storage-layout) (default `layout.json` in [your files folder](#your-files), else the advisor's own `layout.json`) |
@@ -542,8 +542,9 @@ The footer adds how many slots the crafts free and how many new checkboxes they 
 
 Static data is the English sheets from xivapi/ffxiv-datamining (`Item`, `Recipe`,
 `RecipeLevelTable`, `RecipeNotebookList`, `SecretRecipeBook`, `CraftType`,
-`ItemUICategory`, `ItemSortCategory`), downloaded once into the cache dir. An existing
-cache picks up the new `ItemSortCategory.csv` on the next run without `--refresh-static`. Prices come from the
+`ItemUICategory`, `ItemSortCategory`), cached in the cache dir and refreshed automatically
+when `state.json`'s `gameVersion` changes (keeping cached copies if offline). `shops` reads no
+snapshot and still uses `--refresh-static`. Prices come from the
 Universalis aggregated endpoint, cached for one hour.
 
 ## Usage
@@ -565,7 +566,7 @@ Options:
 | `--completed PATH` | completed recipe ids as JSON |
 | `--world NAME` | world or data center for prices; default is the character's world from state.json, else `Aether` |
 | `--cache-dir DIR` | where sheets and market answers live (default `~/.cache/ffxiv-advisor`) |
-| `--refresh-static` | re-download the sheets after a patch |
+| `--refresh-static` | force re-downloading the sheets (snapshot commands also refresh automatically when `gameVersion` changes; `shops` reads no snapshot and still needs `--refresh-static`) |
 | `--no-market` | skip Universalis entirely; verdicts still work offline once the sheets are cached |
 | `--only-safe` | show only SAFE rows |
 | `--container X` | keep only containers whose name, or whose retainer's name, starts with X; repeatable or comma-separated (`Inventory`, `Inventory2`, `Retainer`, `Crystals`, a retainer name) |

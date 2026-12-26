@@ -2,7 +2,16 @@
 
 The advisor is a command line program with file input and file output. No server, no MCP, no prompts: every command runs to completion on its own. It needs Python 3.11+ and only the standard library.
 
-It never touches the game. Run it from the repository root as `python advisor/advisor.py <command> [options]` (`python3` on Linux and macOS).
+It never touches the game. Run it in either of two ways:
+
+- **From a repository checkout (Windows, Linux, macOS):** `python advisor/advisor.py <command> [options]` (`python3` on Linux and macOS).
+- **On a Windows PC with the plugin installed and no system Python:** `%APPDATA%\XIVLauncher\pluginConfigs\InventoryAdvisor\advisor.cmd <command> [options]`. On every load, the plugin writes `advisor.cmd` atomically in its config folder, pointing at the installed plugin's packed `python.exe` and `advisor.py` by relative path (`%~dp0...`) and forwarding all arguments and exit codes unchanged.
+  - **PowerShell:** `& "$env:APPDATA\XIVLauncher\pluginConfigs\InventoryAdvisor\advisor.cmd" cleanup --json out.json --no-table`
+  - **cmd.exe:** `"%APPDATA%\XIVLauncher\pluginConfigs\InventoryAdvisor\advisor.cmd" cleanup --json out.json --no-table`
+  - **Git Bash note:** MSYS2 / Git Bash has trouble invoking `.cmd` files whose path contains spaces (such as a Windows user folder with a space) and can misparse quoted arguments. From Git Bash, invoke the installed plugin's `python/python.exe` directly or call `advisor.cmd` through PowerShell (include `; exit $LASTEXITCODE` so exit codes like `2` are not collapsed to `1`):
+    ```bash
+    powershell.exe -NoProfile -Command '& "$env:APPDATA\XIVLauncher\pluginConfigs\InventoryAdvisor\advisor.cmd" cleanup --json out.json --no-table; exit $LASTEXITCODE'
+    ```
 
 ## Commands
 
@@ -10,7 +19,7 @@ It never touches the game. Run it from the repository root as `python advisor/ad
 |---|---|---|---|
 | (none) | every held item with its recipes and verdict | | `items` |
 | `cleanup` | one action per stack of recipe materials | | `groups`, `keeping`, `kept` |
-| `verdicts` | advice for the in-game hover line, materials and gear | `verdicts.json` | the `verdicts.json` object itself, no `meta` |
+| `verdicts` | advice for the hover line and To do list, materials and gear | `verdicts.json` | the `verdicts.json` object itself, no `meta` |
 | `plan` | `cleanup` as ordered steps | | `plan` |
 | `bagmess` | one action per piece of gear | | `pieces`, `gearsetUpdates` |
 | `coffers` | which job to open each gear coffer on | | `coffers` |
@@ -27,8 +36,8 @@ It never touches the game. Run it from the repository root as `python advisor/ad
 ## Flags and output
 
 - `--json PATH` writes the full result, creating folders as needed. `--no-table` prints no report. Use both to read only the file.
-- `--state PATH` reads another `state.json`. `--no-market` skips price lookups. `--cache-dir` moves the download cache (default `~/.cache/ffxiv-advisor`). `--refresh-static` downloads game data again after a patch.
-- `--help` works after any command.
+- `--state PATH` reads another `state.json`. `--no-market` skips price lookups. `--cache-dir` moves the download cache (default `~/.cache/ffxiv-advisor`). `--refresh-static` forces re-downloading game data (commands that read `state.json` also refresh sheets automatically when `gameVersion` changes, keeping cached copies if offline; `shops` reads no snapshot and still needs `--refresh-static`).
+- `--help` works after any command. `--version` prints the shared plugin and advisor version number and exits 0.
 - `--state` changes only the input. `verdicts.json` still goes to the plugin's folder, over the live advice, unless you name a file: `verdicts --out PATH`, or `cleanup --verdicts PATH` (`cleanup` has no `--out`).
 - `verdicts` and `cleanup --verdicts` take `--answers PATH`, the glamour answers used for gear.
 - Reports go to stdout. Errors and lookup failures go to stderr. A failed price lookup still exits 0, without prices.
@@ -67,25 +76,31 @@ Written atomically by `verdicts` (or `cleanup --verdicts`) to the plugin's folde
 ```json
 {
   "version": 1,
+  "advisorVersion": "0.14.0.0",
   "writtenAt": "2026-12-25T20:32:51Z",
+  "snapshotWrittenAt": "2026-12-25T20:30:00Z",
   "characterContentId": "18000000000000001",
   "verdicts": {
     "5509:nq": {
       "itemId": 5509, "hq": false, "name": "Latex", "action": "CRAFT",
+      "quantity": 4, "where": ["Bags, tab 2, slot 3"],
       "summary": "CRAFT: 4x into Rubber (ALC 7), NEW CHECKBOX", "marketMin": null
     }
   }
 }
 ```
 
-Keys are `<itemId>:nq` or `<itemId>:hq`. Read `action`; `summary` is text for people.
+Keys are `<itemId>:nq` or `<itemId>:hq`. Read `action`; `summary` is text for people. `quantity` totals matching copies of that quality across reported locations (including market listings). `where` lists places in words; positions appear when known. Both fields can be absent on older exports. Materials withheld from sale by Keep remain visible as `KEEP` so the player can undo the choice. The `cleanup` report still separates `kept` from `groups`.
 
 - Gear carries `bagmess`'s actions: `KEEP`, `RETRIEVE`, `STORED`, `ARMOIRE`, `DRESSER`, `OUTFIT`, `ASK`, `EXPERT`, `DESYNTH`, `LIST`, `VENDOR`, `DISCARD`.
 - Copies of one gear item share an entry, because the game's hover does not say which copy is under the cursor. `action` is the one that loses the least; `summary` lists each when they differ.
 - When the crafting recipes, job levels or gear sets could not be checked, gear advice to get rid of a piece has `action` `ASK` and a `summary` starting `NOT CHECKED`.
 - `characterContentId` names the character the advice is for, as a string. It is left out when the snapshot has none. The plugin hides another character's advice.
+- `advisorVersion` is the advisor version that wrote the file (matching the plugin's version). `snapshotWrittenAt` is the `writtenAt` timestamp of the `state.json` snapshot the advice was computed from.
 
 ## Files the player owns
+
+The plugin's **Keep**, **Stop keeping** and **Want this look?** buttons run the commands above with numeric IDs, then refresh. The commands themselves still only change the local answers; refresh to update the list and hover advice. Each plugin save copies answers to `state.json`, for example `"keep": [5106], "glamour": {"yes": [20002], "no": []}`. Reports choose each source separately: an explicit `--keep-file` or `--answers` path first (even if missing), otherwise the local file if present (even if empty), otherwise the snapshot. Older snapshots without answers supply none. Syncing does not write preferences back to the receiving machine.
 
 `keep.json`, `glamour.json` and `layout.json` are in `%APPDATA%\ffxiv-advisor\` on Windows and `~/.config/ffxiv-advisor/` elsewhere. On Windows, a file that exists only under `~/.config/ffxiv-advisor/` is read and written there.
 

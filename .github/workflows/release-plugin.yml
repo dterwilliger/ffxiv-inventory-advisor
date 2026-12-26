@@ -45,11 +45,25 @@ jobs:
           }
           "DALAMUD_HOME=$dalamudDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+      - name: Fetch pinned embeddable Python runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python tools/fetch_python_runtime.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build InventoryAdvisor plugin (Release)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           dotnet build plugin/InventoryAdvisor/InventoryAdvisor.csproj -c Release
+
+      - name: Verify packed advisor parity (all SCRIPTING.md reports)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python tools/verify_packed_advisor.py --zip plugin/InventoryAdvisor/bin/Release/InventoryAdvisor/latest.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build repo.json and stage release assets
         shell: pwsh

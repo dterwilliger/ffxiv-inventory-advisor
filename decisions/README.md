@@ -14,3 +14,4 @@ These records capture the core design and game-fact decisions for the plugin and
 | [advisor-game-facts](2026-11-03-advisor-game-facts.md) | Facts checked in game: ventures, armoire, HQ/NQ, saddlebag, file formats |
 | [advisor-runs-exact-commit](2026-11-05-advisor-runs-exact-commit.md) | Copies run an exact commit, never copied diffs |
 | [plugin-read-only-by-default](2026-11-30-plugin-read-only-by-default.md) | Trigger files are off until the owner turns them on in `config.json` |
+| [plugin-runs-packed-advisor](2026-12-25-plugin-runs-packed-advisor.md) | The plugin may start its packed read-only advisor on a press and writes `advisor.cmd` |

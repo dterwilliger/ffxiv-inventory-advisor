@@ -19,13 +19,17 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gzip
+import http.client
 import json
 import os
+import re
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
+import zlib
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -37,7 +41,29 @@ try:  # package import (tests, python -m advisor.advisor)
 except ImportError:  # python advisor/advisor.py puts advisor/ itself on sys.path
     from layout import DEFAULT_LAYOUT, SEED_LAYOUT, LayoutError, appdata_dir, load_layout, user_file  # type: ignore[no-redef]
 
-VERSION = "0.1"
+def _load_version() -> str:
+    """Single version number shared with InventoryAdvisor.csproj (or InventoryAdvisor.json when packed)."""
+    root = Path(__file__).resolve().parent.parent
+    manifest = root / "InventoryAdvisor.json"
+    if manifest.is_file():
+        try:
+            ver = json.loads(manifest.read_text(encoding="utf-8-sig")).get("AssemblyVersion")
+            if isinstance(ver, str) and ver.strip():
+                return ver.strip()
+        except (OSError, ValueError):
+            pass
+    csproj = root / "plugin" / "InventoryAdvisor" / "InventoryAdvisor.csproj"
+    if csproj.is_file():
+        try:
+            m = re.search(r"<Version>\s*([^<\s]+)\s*</Version>", csproj.read_text(encoding="utf-8-sig"))
+            if m:
+                return m.group(1).strip()
+        except OSError:
+            pass
+    return "unknown"
+
+
+VERSION = _load_version()
 USER_AGENT = f"ffxiv-inventory-advisor/{VERSION}"
 
 # The datamining repo moved its sheets into per-language folders in 2026;
@@ -96,10 +122,33 @@ def log(msg: str) -> None:
     print(msg, file=sys.stderr)
 
 
+def _is_packed_runtime() -> bool:
+    """True when running from an embeddable Python runtime (sibling ._pth file)."""
+    try:
+        return any(Path(sys.executable).parent.glob("*._pth"))
+    except OSError:
+        return False
+
+
 def command_prefix() -> str:
     """How to start this advisor from the shell the player is in: the script path as they typed
-    it, so a printed command can be pasted back from the same folder."""
+    it, so a printed command can be pasted back from the same folder. Under the packed embeddable
+    runtime, prints the packed python executable so the command runs without an installed Python."""
     script = sys.argv[0] if sys.argv else ""
+    if _is_packed_runtime():
+        exe = sys.executable
+        has_space = " " in exe
+        if has_space:
+            exe = f'"{exe}"'
+            # PowerShell rejects a bare quoted executable path unless preceded by '& '.
+            # cmd.exe sets PROMPT and Git Bash sets MSYSTEM, so leave those shells untouched.
+            if os.name == "nt" and "PROMPT" not in os.environ and "MSYSTEM" not in os.environ:
+                exe = f"& {exe}"
+        if Path(script).name != "advisor.py":
+            script = str(Path(__file__).resolve())
+        if " " in script:
+            script = f'"{script}"'
+        return f"{exe} {script}"
     if Path(script).name != "advisor.py":
         script = "advisor/advisor.py"
     if " " in script:
@@ -130,15 +179,42 @@ def result_meta(mode: str, written_at: str | None = None, saddlebag: bool | None
 # Network primitives. Tests monkeypatch these so nothing goes online.
 # --------------------------------------------------------------------------
 
+def _decode_http_body(body: bytes, headers: dict, url: str) -> bytes:
+    enc = ""
+    for k, v in headers.items():
+        if str(k).lower() == "content-encoding":
+            enc = str(v).lower()
+            break
+    if "gzip" in enc and body:
+        try:
+            return gzip.decompress(body)
+        except (OSError, EOFError, zlib.error) as e:
+            raise RuntimeError(f"corrupt gzip response from {url}: {e}") from e
+    return body
+
+
 def http_get(url: str, timeout: int = 60) -> tuple[int, bytes, dict]:
     """GET a URL. Returns (status, body, headers); HTTP errors come back as
     a status code rather than an exception so callers can handle 404/429."""
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, resp.read(), dict(resp.headers)
+            headers = dict(resp.headers)
+            body = _decode_http_body(resp.read(), headers, url)
+            return resp.status, body, headers
+    except http.client.IncompleteRead as e:
+        raise RuntimeError(f"incomplete response from {url}: {e}") from e
     except urllib.error.HTTPError as e:
-        return e.code, e.read() if e.fp else b"", dict(e.headers or {})
+        headers = dict(e.headers or {})
+        try:
+            raw = e.read() if e.fp else b""
+        except http.client.IncompleteRead as ir:
+            raise RuntimeError(f"incomplete error response from {url}: {ir}") from ir
+        try:
+            body = _decode_http_body(raw, headers, url)
+        except RuntimeError:
+            body = raw
+        return e.code, body, headers
 
 
 def fetch_sheet_text(name: str) -> str:
@@ -282,18 +358,128 @@ def read_sheet(path: Path) -> list[dict[str, str]]:
         return out
 
 
-def ensure_sheets(cache_dir: Path, refresh: bool = False) -> Path:
-    """Make sure the eight sheets are in <cache_dir>/csv, downloading any
-    that are missing (or all of them with refresh=True)."""
+SHEET_VERSIONS_FILE = "sheet_versions.json"
+PATCH_RECHECK_INTERVAL = 4 * 3600       # retry unchanged patch-day sheets at most every 4 hours
+PATCH_RECHECK_WINDOW = 7 * 24 * 3600    # stop rechecking after 7 days if a sheet did not change
+_SHEET_REFRESH_FAILED: set[tuple[Path, str]] = set()
+
+
+def _replace_atomic(src: Path, dst: Path) -> None:
+    """Replace dst with src, briefly retrying transient Windows sharing/access errors."""
+    for attempt in range(8):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if os.name != "nt" or attempt == 7:
+                raise
+            time.sleep(0.01 * (attempt + 1))
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """Write UTF-8 text atomically via a unique temp file in the same directory and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        _replace_atomic(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def ensure_sheet_set(
+    cache_dir: Path,
+    names: Iterable[str],
+    refresh: bool = False,
+    game_version: str | None = None,
+    skip_refresh: Container[str] = (),
+    now: float | None = None,
+) -> Path:
+    """Ensure every named CSV sheet exists in <cache_dir>/csv via atomic temp-then-replace writes.
+
+    When game_version differs from the version recorded for a cached sheet (or no version is recorded
+    yet), re-downloads it; if that refresh fails, logs once and keeps all remaining cached sheets for
+    this run. On patch day, if a re-downloaded sheet is byte-identical to the cached copy, keeps the
+    previous recorded version and rechecks periodically (every 4 hours for up to 7 days) so late
+    datamining updates are picked up automatically.
+    """
     csv_dir = cache_dir / "csv"
     csv_dir.mkdir(parents=True, exist_ok=True)
-    for name in SHEETS:
+    gv = (game_version or "").strip()
+    now_ts = time.time() if now is None else now
+    versions_path = csv_dir / SHEET_VERSIONS_FILE
+    versions = _read_json_cache(versions_path) if gv else {}
+    if not isinstance(versions, dict):
+        versions = {}
+    recheck = versions.get("_recheck")
+    if not isinstance(recheck, dict):
+        recheck = {}
+    dirty = False
+    fail_key = (csv_dir.resolve(), gv)
+
+    for name in names:
         path = csv_dir / f"{name}.csv"
-        if refresh or not path.exists() or path.stat().st_size == 0:
+        exists = path.exists() and path.stat().st_size > 0
+        force = refresh and name not in skip_refresh
+        recorded = str(versions.get(name) or "") if gv else ""
+        needs_version_refresh = bool(gv and exists and recorded != gv)
+
+        if needs_version_refresh and not force:
+            if fail_key in _SHEET_REFRESH_FAILED:
+                continue
+            pend = recheck.get(name) if isinstance(recheck.get(name), dict) else None
+            if pend and pend.get("target") == gv:
+                first_checked = float(pend.get("firstChecked", now_ts))
+                last_checked = float(pend.get("lastChecked", 0))
+                if now_ts - first_checked >= PATCH_RECHECK_WINDOW:
+                    versions[name] = gv
+                    recheck.pop(name, None)
+                    dirty = True
+                    continue
+                if now_ts - last_checked < PATCH_RECHECK_INTERVAL:
+                    continue
+
+        if force or not exists or needs_version_refresh:
             log(f"downloading {name}.csv ...")
-            text = fetch_sheet_text(name)
-            path.write_text(text, encoding="utf-8")
+            try:
+                text = fetch_sheet_text(name)
+                old_text = path.read_text(encoding="utf-8", errors="replace") if exists else None
+                if old_text != text:
+                    write_text_atomic(path, text)
+            except Exception as e:
+                if needs_version_refresh and not force and exists:
+                    log(f"WARNING: could not refresh {name}.csv for game version {gv} ({e}); keeping cached copies")
+                    _SHEET_REFRESH_FAILED.add(fail_key)
+                    continue
+                raise
+            if gv:
+                if needs_version_refresh and not force and recorded and old_text == text:
+                    pend = recheck.get(name) if isinstance(recheck.get(name), dict) else None
+                    first_checked = float(pend["firstChecked"]) if (pend and pend.get("target") == gv) else now_ts
+                    recheck[name] = {"target": gv, "firstChecked": first_checked, "lastChecked": now_ts}
+                else:
+                    versions[name] = gv
+                    recheck.pop(name, None)
+                dirty = True
+
+    if dirty:
+        if recheck:
+            versions["_recheck"] = recheck
+        else:
+            versions.pop("_recheck", None)
+        _write_json_cache(versions_path, versions)
     return csv_dir
+
+
+def ensure_sheets(cache_dir: Path, refresh: bool = False, game_version: str | None = None) -> Path:
+    """Make sure the eight sheets are in <cache_dir>/csv, downloading any
+    that are missing (or all of them with refresh=True or on gameVersion change)."""
+    return ensure_sheet_set(cache_dir, SHEETS, refresh=refresh, game_version=game_version)
 
 
 def load_static(csv_dir: Path) -> StaticData:
@@ -414,6 +600,7 @@ class Inventory:
     caught_fish: set[int] | None = None      # FishParameter row ids caught, from state.json caughtFish
     retainer_meta: dict[str, dict] = field(default_factory=dict)  # retainer name -> optional metadata (classJob, level, ventureId, ...)
     saddlebag_loaded: bool | None = None  # True/False from plugin 0.11.4.0+, None on older dumps
+    game_version: str = ""
     raw: dict = field(default_factory=dict)   # the parsed state.json this was read from
 
 
@@ -518,6 +705,7 @@ def load_state(path: Path) -> Inventory:
         caught_fish=caught_fish,
         retainer_meta=retainer_meta,
         saddlebag_loaded=saddlebag_loaded,
+        game_version=str(state.get("gameVersion") or "").strip(),
         raw=state,
     )
 
@@ -619,11 +807,7 @@ def _read_json_cache(path: Path) -> dict:
 
 
 def _write_json_cache(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f)
-    os.replace(tmp, path)
+    write_text_atomic(path, json.dumps(data))
 
 
 def get_marketable(cache_dir: Path, now: float | None = None) -> set[int]:
@@ -1475,7 +1659,7 @@ def build_cleanup_parser(name: str = "cleanup") -> argparse.ArgumentParser:
     p.add_argument("--threshold", type=int, default=None,
                    help="the old rule (2026-09-19): LIST only at this many gil per unit, or a stack worth "
                         f"{STACK_MULTIPLIER}x it, VENDOR otherwise. Default: LIST whenever the board takes it")
-    p.add_argument("--keep-file", type=Path, default=DEFAULT_KEEP,
+    p.add_argument("--keep-file", type=Path, default=None,
                    help=f"items you keep, set with the cleanup keep command (default: {DEFAULT_KEEP})")
     p.add_argument("--world", default=None, help="world or data center for prices (default: the character's world)")
     p.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR,
@@ -1521,7 +1705,7 @@ def cheap_round_trip(typical: tuple | None, market_min: int | None, hq: bool) ->
 
 
 def rebuyable_items(groups: list[tuple[str, list[CleanupStack]]], data: StaticData, cache_dir: Path,
-                    refresh: bool = False) -> dict:
+                    refresh: bool = False, game_version: str | None = None) -> dict:
     """Item id -> the cheapest NPC that sells it for gil with no quest, achievement or event lock
     (#12), for the items in the groups. Empty, with a note, when the shop sheets cannot be had."""
     try:
@@ -1529,7 +1713,8 @@ def rebuyable_items(groups: list[tuple[str, list[CleanupStack]]], data: StaticDa
             from advisor import shops
         except ImportError:   # run as a script: advisor/ itself is on sys.path
             import shops  # type: ignore[no-redef]
-        index = shops.load_shops_cached(cache_dir, {k: v.price_mid for k, v in data.items.items()}, refresh)
+        index = shops.load_shops_cached(cache_dir, {k: v.price_mid for k, v in data.items.items()},
+                                        refresh, game_version=game_version)
     except Exception as e:  # a failed download should not kill the list
         log(f"shop data unavailable ({e}); rebuyable items left out")
         return {}
@@ -1584,9 +1769,10 @@ def compute_cleanup(args: argparse.Namespace, export: bool = False) -> dict | in
         log("no items in bags, saddlebag or retainers")
         return 1
 
-    csv_dir = ensure_sheets(args.cache_dir, refresh=args.refresh_static)
+    csv_dir = ensure_sheets(args.cache_dir, refresh=args.refresh_static, game_version=inv.game_version)
     data = load_static(csv_dir)
-    rebuy = {} if getattr(args, "no_shops", False) else rebuyable_items(groups, data, args.cache_dir, args.refresh_static)
+    rebuy = {} if getattr(args, "no_shops", False) else rebuyable_items(
+        groups, data, args.cache_dir, args.refresh_static, game_version=inv.game_version)
     unlocks = inv.unlocks or {}
     held_ids = {s.item_id for _, stacks in groups for s in stacks}
     also = set(rebuy) | (set(unlocks) & held_ids)
@@ -1629,7 +1815,7 @@ def compute_cleanup(args: argparse.Namespace, export: bool = False) -> dict | in
                           held_back={r["itemId"]: r for r in stuck if r["itemId"] in wanted and r["section"] != LATER_SECTION},
                           rebuy=rebuy, unlocks={i: v for i, v in unlocks.items() if i in held_ids})
     # Items the player keeps (#41) never get a sell action.
-    keep_ids = load_keep(getattr(args, "keep_file", None))
+    keep_ids = report_keep(getattr(args, "keep_file", None), inv.raw)
     kept: list[dict] = []
     if keep_ids:
         trimmed = []
@@ -1646,20 +1832,28 @@ def compute_cleanup(args: argparse.Namespace, export: bool = False) -> dict | in
             "header": header, "footer": footer, "scope": scope, "order": order}
 
 
-def load_keep(path: Path | None) -> set[int]:
+def report_keep(path: Path | None, state: dict) -> set[int]:
+    if path is None and not DEFAULT_KEEP.exists():
+        return {i for i in state.get("keep") or [] if type(i) is int and i > 0}
+    return load_keep(path or DEFAULT_KEEP)
+
+
+def load_keep(path: Path | None, *, editing: bool = False) -> set[int]:
     if path is None:
         return set()
     try:
         with open(path, encoding="utf-8") as f:
             return {int(x) for x in json.load(f).get("keep", [])}
-    except (OSError, ValueError, AttributeError):
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        if editing:
+            raise RuntimeError(f"Cannot read {path}; kept items were not changed") from e
         return set()
 
 
 def save_keep(path: Path, ids: set[int]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump({"keep": sorted(ids)}, f, indent=1)
+    write_json_atomic(path, {"keep": sorted(ids)})
 
 
 def run_keep(argv: list[str], forget: bool = False) -> int:
@@ -1680,7 +1874,7 @@ CRAFT still applies. Gear is kept with the bagmess keep command (the same file).
                    help=f"where the datamining sheets are cached (default: {DEFAULT_CACHE_DIR})")
     args = p.parse_args(argv)
     data = load_static(ensure_sheets(args.cache_dir))
-    ids = load_keep(args.keep_file)
+    ids = load_keep(args.keep_file, editing=True)
     words = list(args.words)
     if args.list or words[:1] == ["list"]:
         names = sorted(data.item_name(i) for i in ids)
@@ -1753,7 +1947,7 @@ def gear_verdicts(args: argparse.Namespace, inv: Inventory, sdata: StaticData) -
         import bagmess  # type: ignore[no-redef]
     try:
         data, verdicts, _, _, market, unchecked = bagmess.evaluate(
-            inv.raw, cache_dir=args.cache_dir, answers=args.answers or bagmess.DEFAULT_ANSWERS,
+            inv.raw, cache_dir=args.cache_dir, answers=args.answers,
             keep_file=args.keep_file, refresh=args.refresh_static, no_market=args.no_market, world=args.world,
             sdata=sdata)
         return bagmess.hover_entries(verdicts, data, market, unchecked)
@@ -1762,16 +1956,41 @@ def gear_verdicts(args: argparse.Namespace, inv: Inventory, sdata: StaticData) -
         return {}
 
 
+def verdict_places(row: dict) -> list[str]:
+    group = row["group"]
+    if group == LISTED_GROUP:
+        return [f"{loc.partition(':')[0]} (market board)" for loc in row["locations"]]
+    places = []
+    for pos in row.get("positions", []):
+        if match := re.fullmatch(r"t(\d+)([LR]?):(\d+)", pos):
+            tab, side, slot = match.groups()
+            side = {"L": " left", "R": " right", "": ""}[side]
+            places.append(f"{group}, tab {tab}{side}, slot {slot}")
+        elif match := re.fullmatch(r"(P?)([LR])(\d+)", pos):
+            premium, side, slot = match.groups()
+            places.append(f"{'Premium saddlebag' if premium else group}, {'left' if side == 'L' else 'right'}, slot {slot}")
+    if not places:
+        places.append(group)
+    if row.get("marketQuantity"):
+        places.append(f"{group} (market board)")
+    return places
+
+
 def build_verdicts_payload(result: list[tuple[str, list[dict]]], written_at: str | None = None,
-                           gear: dict[str, dict] | None = None, content_id: object = None) -> dict:
+                           gear: dict[str, dict] | None = None, content_id: object = None,
+                           snapshot_written_at: str | None = None) -> dict:
     """Build verdicts.json payload from cleanup rows and bagmess gear lines, keyed by item id and HQ (#16)."""
     ts = written_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     verdicts: dict[str, dict] = {}
     listed_keys: set[str] = set()
+    totals = defaultdict(int)
+    places = defaultdict(list)
     for group_name, rows in result:
         is_listed = group_name == LISTED_GROUP
         for r in rows:
             key = verdict_key(r["itemId"], bool(r["hq"]))
+            totals[key] += r["quantity"] + r.get("marketQuantity", 0)
+            places[key].extend(verdict_places(r))
             if key in verdicts and (is_listed or key not in listed_keys):
                 continue
             verdicts[key] = {
@@ -1786,7 +2005,16 @@ def build_verdicts_payload(result: list[tuple[str, list[dict]]], written_at: str
                 listed_keys.add(key)
             else:
                 listed_keys.discard(key)
-    payload = {"version": 1, "writtenAt": ts, "verdicts": {**(gear or {}), **verdicts}}
+    for key, entry in verdicts.items():
+        entry.update(quantity=totals[key], where=list(dict.fromkeys(places[key])))
+    payload: dict = {
+        "version": 1,
+        "advisorVersion": VERSION,
+        "writtenAt": ts,
+        "verdicts": {**(gear or {}), **verdicts},
+    }
+    if snapshot_written_at is not None:
+        payload["snapshotWrittenAt"] = snapshot_written_at
     if content_id not in (None, "", 0, "0"):
         payload["characterContentId"] = str(content_id)   # a string: the id exceeds a JSON double
     return payload
@@ -1795,24 +2023,17 @@ def build_verdicts_payload(result: list[tuple[str, list[dict]]], written_at: str
 def export_payload(args: argparse.Namespace, out: dict) -> dict:
     """verdicts.json for one compute_cleanup result: the same snapshot for materials and gear."""
     inv = out["inv"]
-    return build_verdicts_payload(out["result"], gear=gear_verdicts(args, inv, out["data"]),
-                                  content_id=inv.character.get("contentId"))
+    rows = list(out["result"])
+    for row in out["kept"]:
+        rows.append((row["group"], [dict(row, action="KEEP", reason="You chose to keep this item.", notes="")]))
+    return build_verdicts_payload(rows, gear=gear_verdicts(args, inv, out["data"]),
+                                  content_id=inv.character.get("contentId"),
+                                  snapshot_written_at=inv.written_at)
 
 
 def write_json_atomic(path: Path, payload: dict) -> None:
     """Write JSON atomically via a temp file in the same directory and os.replace."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=1)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, path)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    write_text_atomic(path, json.dumps(payload, indent=1))
 
 
 def run_verdicts(argv: list[str]) -> int:
@@ -2518,6 +2739,7 @@ commands (add --help after any of them for its options):
 exit codes: 0 done; 1 nothing matched (no items, or a name matching none or several);
 2 could not run (wrong arguments, a missing or unreadable file, a failed download).""",
     )
+    p.add_argument("--version", action="version", version=VERSION)
     p.add_argument("--state", type=Path, default=None,
                    help="InventoryAdvisor state.json (default: %%APPDATA%%\\XIVLauncher\\pluginConfigs\\InventoryAdvisor\\state.json)")
     p.add_argument("--itemfdr", type=Path, default=None,
@@ -2631,7 +2853,7 @@ def dispatch(argv: list[str]) -> int:
         return 1
 
     # Static data ----------------------------------------------------------
-    csv_dir = ensure_sheets(args.cache_dir, refresh=args.refresh_static)
+    csv_dir = ensure_sheets(args.cache_dir, refresh=args.refresh_static, game_version=inv.game_version)
     data = load_static(csv_dir)
 
     # Market -----------------------------------------------------------------

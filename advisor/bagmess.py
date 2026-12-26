@@ -232,15 +232,18 @@ class GearData:
         return self.primary_stat.get(job, 0) in g.stats or bool(g.stats & SCALING_MAIN_STATS)
 
 
-def ensure_gear_sheets(cache_dir: Path, refresh: bool = False, base_ready: bool = False) -> Path:
+def ensure_gear_sheets(cache_dir: Path, refresh: bool = False, base_ready: bool = False,
+                       game_version: str | None = None) -> Path:
     """base_ready: the caller has already run ensure_sheets, so those are not downloaded again."""
-    csv_dir = cache_dir / "csv" if base_ready else adv.ensure_sheets(cache_dir, refresh=refresh)
-    for name in GEAR_SHEETS:
-        path = csv_dir / f"{name}.csv"
-        if (refresh and name not in adv.SHEETS) or not path.exists() or path.stat().st_size == 0:
-            adv.log(f"downloading {name}.csv ...")
-            path.write_text(adv.fetch_sheet_text(name), encoding="utf-8")
-    return csv_dir
+    if not base_ready:
+        adv.ensure_sheets(cache_dir, refresh=refresh, game_version=game_version)
+    return adv.ensure_sheet_set(
+        cache_dir,
+        GEAR_SHEETS,
+        refresh=refresh,
+        skip_refresh=adv.SHEETS,
+        game_version=game_version,
+    )
 
 
 def load_gear(csv_dir: Path) -> GearData:
@@ -1001,19 +1004,28 @@ def gearset_updates(pieces: list[Piece], data: GearData, levels: dict[str, int],
 # Glamour answers
 # --------------------------------------------------------------------------
 
-def load_answers(path: Path) -> dict[str, set[int]]:
+def report_answers(path: Path | None, state: dict) -> dict[str, set[int]]:
+    if path is None and not DEFAULT_ANSWERS.exists():
+        raw = state.get("glamour") or {}
+        return {key: {i for i in raw.get(key) or [] if type(i) is int and i > 0} for key in ("yes", "no")}
+    return load_answers(path or DEFAULT_ANSWERS)
+
+
+def load_answers(path: Path, *, editing: bool = False) -> dict[str, set[int]]:
     try:
         with open(path, encoding="utf-8") as f:
             raw = json.load(f)
-    except (OSError, ValueError):
-        raw = {}
-    return {"yes": {int(x) for x in raw.get("yes", [])}, "no": {int(x) for x in raw.get("no", [])}}
+        return {key: {int(x) for x in raw.get(key, [])} for key in ("yes", "no")}
+    except FileNotFoundError:
+        return {"yes": set(), "no": set()}
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        if editing:
+            raise RuntimeError(f"Cannot read {path}; look answers were not changed") from e
+        return {"yes": set(), "no": set()}
 
 
 def save_answers(path: Path, answers: dict[str, set[int]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump({"yes": sorted(answers["yes"]), "no": sorted(answers["no"])}, f, indent=1)
+    adv.write_json_atomic(path, {"yes": sorted(answers["yes"]), "no": sorted(answers["no"])})
 
 
 def match_items(data: GearData, query: str, held: set[int] | None = None) -> list[Gear]:
@@ -1203,7 +1215,8 @@ def hover_entries(verdicts: list[Verdict], data: GearData, market: dict[int, dic
         first = vs[0].piece
         price = adv.summarise_market((market or {}).get(first.item_id), first.hq)[0]
         out[key] = {"itemId": first.item_id, "hq": first.hq, "name": data.gear[first.item_id].name,
-                    "action": action, "summary": summary, "marketMin": price}
+                    "action": action, "summary": summary, "marketMin": price,
+                    "quantity": len(vs), "where": list(dict.fromkeys(v.piece.where for v in vs))}
     return out
 
 
@@ -1241,8 +1254,8 @@ Stored pieces are RETRIEVE or STORED. The printed legend explains each step; --n
                    help=f"only look ahead to your highest job in the same role (at least {DEFAULT_WINDOW} levels)")
     p.add_argument("--unlocked-only", action="store_true",
                    help="ignore jobs you have not unlocked yet")
-    p.add_argument("--answers", type=Path, default=DEFAULT_ANSWERS, help=f"glamour answers file (default {DEFAULT_ANSWERS})")
-    p.add_argument("--keep-file", type=Path, default=adv.DEFAULT_KEEP,
+    p.add_argument("--answers", type=Path, default=None, help=f"glamour answers file (default {DEFAULT_ANSWERS})")
+    p.add_argument("--keep-file", type=Path, default=None,
                    help=f"items you keep, set with the bagmess keep command (default {adv.DEFAULT_KEEP})")
     p.add_argument("--show-keep", action="store_true", help="also list the pieces kept as best")
     p.add_argument("--no-legend", action="store_true", help="leave out the BAG MESS legend")
@@ -1265,7 +1278,7 @@ def run_glamour(argv: list[str]) -> int:
                    help=f"where the datamining sheets are cached (default: {adv.DEFAULT_CACHE_DIR})")
     args = p.parse_args(argv)
     data = load_gear(ensure_gear_sheets(args.cache_dir))
-    answers = load_answers(args.answers)
+    answers = load_answers(args.answers, editing=True)
     if args.answer == "list":
         for key in ("yes", "no"):
             names = sorted([data.gear[i].name for i in answers[key] if i in data.gear]
@@ -1320,7 +1333,7 @@ def run_keep(argv: list[str], forget: bool = False) -> int:
                    help=f"where the datamining sheets are cached (default: {adv.DEFAULT_CACHE_DIR})")
     args = p.parse_args(argv)
     data = load_gear(ensure_gear_sheets(args.cache_dir))
-    ids = adv.load_keep(args.keep_file)
+    ids = adv.load_keep(args.keep_file, editing=True)
     words = list(args.item)
     if words[:1] == ["forget"]:
         forget, words = True, words[1:]
@@ -1406,7 +1419,8 @@ def recipe_needs_for(state: dict, pieces: list[Piece], cache_dir: Path, refresh:
     completed = state.get("completedRecipes")
     if completed is None:
         return None
-    sdata = sdata or adv.load_static(adv.ensure_sheets(cache_dir, refresh=refresh))
+    gv = str(state.get("gameVersion") or "").strip()
+    sdata = sdata or adv.load_static(adv.ensure_sheets(cache_dir, refresh=refresh, game_version=gv))
     ids = sorted({p.item_id for p in pieces if not p.stored and sdata.uses.get(p.item_id)})
     probe = [adv.Stack(item_id=i, hq=False, quantity=1, locations=[]) for i in ids]
     rows = adv.analyse(probe, sdata, {int(r) for r in completed}, None, None)
@@ -1417,14 +1431,15 @@ def job_levels_of(state: dict) -> dict[str, int]:
     return {str(k): adv._to_int(str(v)) for k, v in (state.get("jobLevels") or {}).items()}
 
 
-def evaluate(state: dict, *, cache_dir: Path, answers: Path, keep_file: Path | None, refresh: bool = False,
+def evaluate(state: dict, *, cache_dir: Path, answers: Path | None, keep_file: Path | None, refresh: bool = False,
              no_market: bool = False, world: str | None = None, window: int | None = None,
              role_lookahead: bool = False, include_locked: bool = True, sdata: adv.StaticData | None = None
              ) -> tuple[GearData, list[Verdict], list[str], str | None, dict[int, dict | None] | None, list[str]]:
     """A verdict for every gear piece in the dump, with prices: (sheets, verdicts, gearset updates,
     market scope, market entries, keep checks that could not run). sdata is the recipe sheets when the
     caller has already loaded them."""
-    data = load_gear(ensure_gear_sheets(cache_dir, refresh=refresh, base_ready=sdata is not None))
+    gv = str(state.get("gameVersion") or "").strip()
+    data = load_gear(ensure_gear_sheets(cache_dir, refresh=refresh, base_ready=sdata is not None, game_version=gv))
     pieces = pieces_from_state(state, data)
     try:
         needs = recipe_needs_for(state, pieces, cache_dir, refresh, sdata)
@@ -1432,11 +1447,11 @@ def evaluate(state: dict, *, cache_dir: Path, answers: Path, keep_file: Path | N
         adv.log(f"recipe check skipped ({e})")
         needs = None
     verdicts, updates = decide(pieces, data, job_levels_of(state), state.get("gearsets") or [],
-                               load_answers(answers), window=window,
+                               report_answers(answers, state), window=window,
                                role_lookahead=role_lookahead, include_locked=include_locked,
                                recommended=state.get("recommended"), recipe_needs=needs,
                                progress=None if "progress" in (state.get("errors") or []) else state.get("progress"),
-                               kept=adv.load_keep(keep_file), armoire_read=armoire_complete(state))
+                               kept=adv.report_keep(keep_file, state), armoire_read=armoire_complete(state))
     scope = None
     market = None
     marketable = None

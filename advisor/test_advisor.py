@@ -1784,3 +1784,320 @@ def test_player_files_move_to_appdata_without_losing_old_answers(tmp_path, monke
     new.parent.mkdir(parents=True)
     new.write_text('{"keep": []}', encoding="utf-8")
     assert lay.user_file("keep.json") == (new if os.name == "nt" else old)
+
+
+# --------------------------------------------------------------------------
+# TOF-31 part 1 (pack-advisor): single version, button-safe downloads/cache, packed CLI
+# --------------------------------------------------------------------------
+
+def test_single_version_matches_csproj_cli_meta_and_verdicts(cache_dir, net, tmp_path, capsys):
+    """TOF-31: one version number for plugin and advisor, shown by --version, meta.version, and verdicts.json."""
+    import re
+    csproj = Path(__file__).resolve().parent.parent / "plugin" / "InventoryAdvisor" / "InventoryAdvisor.csproj"
+    m = re.search(r"<Version>\s*([^<\s]+)\s*</Version>", csproj.read_text(encoding="utf-8-sig"))
+    assert m is not None
+    expected = m.group(1).strip()
+
+    assert adv.VERSION == expected
+    assert adv.result_meta("cleanup")["version"] == expected
+
+    with pytest.raises(SystemExit) as exc:
+        adv.run(["--version"])
+    assert exc.value.code == 0
+    assert capsys.readouterr().out.strip() == expected
+
+    out = tmp_path / "verdicts.json"
+    assert adv.run(["verdicts", "--state", str(FIXTURE), "--cache-dir", str(cache_dir),
+                    "--no-market", "--no-positions", "--no-table", "--out", str(out)]) == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["version"] == 1
+    assert payload["advisorVersion"] == expected
+    assert payload["snapshotWrittenAt"] == json.loads(FIXTURE.read_text(encoding="utf-8"))["writtenAt"]
+
+
+def test_load_version_prefers_packed_manifest(tmp_path, monkeypatch):
+    """TOF-31: inside an extracted latest.zip, advisor reads AssemblyVersion from InventoryAdvisor.json."""
+    fake_advisor = tmp_path / "advisor" / "advisor.py"
+    fake_advisor.parent.mkdir(parents=True)
+    fake_advisor.write_text("", encoding="utf-8")
+    (tmp_path / "InventoryAdvisor.json").write_text(json.dumps({"AssemblyVersion": "9.8.7.6"}), encoding="utf-8")
+    monkeypatch.setattr(adv, "__file__", str(fake_advisor))
+    assert adv._load_version() == "9.8.7.6"
+
+    # Without manifest or csproj, falls back to "unknown" (no second hardcoded version copy).
+    (tmp_path / "InventoryAdvisor.json").unlink()
+    assert adv._load_version() == "unknown"
+
+
+def test_command_prefix_uses_packed_executable_when_pth_present(tmp_path, monkeypatch):
+    """TOF-31: commands printed under the packed runtime run without an installed Python, including in PowerShell."""
+    py_dir = tmp_path / "First Last" / "python"
+    py_dir.mkdir(parents=True)
+    fake_exe = py_dir / "python.exe"
+    fake_exe.write_text("", encoding="utf-8")
+    (py_dir / "python313._pth").write_text("python313.zip\n.\n..\\advisor\n..\n", encoding="utf-8")
+    fake_script = tmp_path / "First Last" / "advisor" / "advisor.py"
+
+    monkeypatch.setattr(sys, "executable", str(fake_exe))
+    monkeypatch.setattr(sys, "argv", [str(fake_script), "badcmd"])
+
+    # PowerShell (neither PROMPT nor MSYSTEM set): needs '& ' before a quoted path with spaces.
+    monkeypatch.delenv("PROMPT", raising=False)
+    monkeypatch.delenv("MSYSTEM", raising=False)
+    expected_ps = f'& "{fake_exe}" "{fake_script}" --help' if os.name == "nt" else f'"{fake_exe}" "{fake_script}" --help'
+    assert adv.command("--help") == expected_ps
+
+    # cmd.exe (PROMPT set): no '& ' prefix.
+    monkeypatch.setenv("PROMPT", "$P$G")
+    assert adv.command("--help") == f'"{fake_exe}" "{fake_script}" --help'
+
+    # Git Bash (MSYSTEM set): no '& ' prefix.
+    monkeypatch.delenv("PROMPT", raising=False)
+    monkeypatch.setenv("MSYSTEM", "MINGW64")
+    assert adv.command("--help") == f'"{fake_exe}" "{fake_script}" --help'
+
+
+def test_sheet_downloaders_write_atomically_and_preserve_existing_on_error(tmp_path, monkeypatch):
+    """TOF-31: a write failing partway leaves pre-existing CSVs intact and leaves no .tmp files for all four downloaders."""
+    from advisor import bagmess as bm, shops as sh, ventures as vn
+
+    cases = [
+        ("base", "Item", lambda d: adv.ensure_sheets(d, refresh=True)),
+        ("gear", "Cabinet", lambda d: bm.ensure_gear_sheets(d, refresh=True, base_ready=True)),
+        ("shop", "GilShop", lambda d: sh.ensure_shop_sheets(d, refresh=True)),
+        ("venture", "RetainerTask", lambda d: vn.ensure_venture_sheets(d, refresh=True)),
+    ]
+    orig_fdopen = os.fdopen
+
+    for label, sheet_name, runner in cases:
+        case_dir = tmp_path / label
+        csv_dir = case_dir / "csv"
+        csv_dir.mkdir(parents=True)
+        good_content = f"key,0\n#,Name\nint32,str\n1,{sheet_name}-good\n"
+        target = csv_dir / f"{sheet_name}.csv"
+        target.write_text(good_content, encoding="utf-8")
+
+        # Fail only when writing the case's own target sheet so prerequisite sheets save normally.
+        monkeypatch.setattr(adv, "fetch_sheet_text", lambda name: f"key,0\n#,Name\nint32,str\n1,{name}-new\n")
+        failed_marker = f"{sheet_name}-new"
+        triggered: list[str] = []
+
+        class PartialFailWriter:
+            def __init__(self, real_f):
+                self._f = real_f
+
+            def write(self, data: str) -> int:
+                if failed_marker in data:
+                    triggered.append(sheet_name)
+                    self._f.write(data[:10])
+                    raise OSError("disk full mid-write")
+                return self._f.write(data)
+
+            def flush(self) -> None:
+                self._f.flush()
+
+            def fileno(self) -> int:
+                return self._f.fileno()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                self._f.close()
+                return False
+
+        def failing_fdopen(fd, mode="r", *a, **kw):
+            real_f = orig_fdopen(fd, mode, *a, **kw)
+            if "w" in mode:
+                return PartialFailWriter(real_f)
+            return real_f
+
+        monkeypatch.setattr(adv.os, "fdopen", failing_fdopen)
+        with pytest.raises(OSError, match="disk full mid-write"):
+            runner(case_dir)
+        monkeypatch.setattr(adv.os, "fdopen", orig_fdopen)
+
+        assert triggered == [sheet_name]
+        assert target.read_text(encoding="utf-8") == good_content
+        assert not list(csv_dir.glob("*.tmp"))
+
+
+def test_write_json_cache_uses_unique_temp_names(tmp_path, monkeypatch):
+    """TOF-31: concurrent _write_json_cache calls use unique temp files and never collide."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    target = tmp_path / "market_aether.json"
+    seen_tmps: list[str] = []
+    orig_replace = adv._replace_atomic
+
+    def spy_replace(src: Path, dst: Path) -> None:
+        seen_tmps.append(src.name)
+        orig_replace(src, dst)
+
+    monkeypatch.setattr(adv, "_replace_atomic", spy_replace)
+
+    def writer(i: int) -> None:
+        for j in range(10):
+            adv._write_json_cache(target, {"worker": i, "iter": j})
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(writer, i) for i in range(4)]
+        for f in futs:
+            f.result()
+
+    assert len(seen_tmps) == 40
+    assert len(set(seen_tmps)) == 40
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert "worker" in data and "iter" in data
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_http_get_sends_gzip_decompresses_and_handles_corrupt_and_incomplete_reads(monkeypatch, tmp_path, capsys):
+    """TOF-31: http_get requests gzip, decompresses valid gzip, rejects corrupt gzip, and turns IncompleteRead into exit 2."""
+    import gzip as _gzip
+    import http.client
+
+    seen_headers: dict[str, str] = {}
+
+    class FakeResp:
+        def __init__(self, body: bytes | Exception, headers: dict[str, str], status: int = 200):
+            self._body = body
+            self.headers = headers
+            self.status = status
+
+        def read(self) -> bytes:
+            if isinstance(self._body, Exception):
+                raise self._body
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    raw = b"key,0\n#,Name\nint32,str\n1,Copper Ore\n"
+    compressed = _gzip.compress(raw)
+
+    def fake_urlopen(req, timeout=60):
+        seen_headers.update({k.lower(): v for k, v in req.header_items()})
+        return FakeResp(compressed, {"Content-Encoding": "gzip"})
+
+    monkeypatch.setattr(adv.urllib.request, "urlopen", fake_urlopen)
+    status, body, _ = adv.http_get("https://example.invalid/Item.csv")
+    assert status == 200
+    assert seen_headers.get("accept-encoding") == "gzip"
+    assert body == raw
+
+    # Truncated gzip stream must raise RuntimeError rather than silently returning partial bytes.
+    monkeypatch.setattr(
+        adv.urllib.request,
+        "urlopen",
+        lambda req, timeout=60: FakeResp(compressed[:10], {"Content-Encoding": "gzip"}),
+    )
+    with pytest.raises(RuntimeError, match="corrupt gzip"):
+        adv.http_get("https://example.invalid/Item.csv")
+
+    # Connection cut mid-download raises IncompleteRead -> RuntimeError -> exit 2 without traceback.
+    monkeypatch.setattr(
+        adv.urllib.request,
+        "urlopen",
+        lambda req, timeout=60: FakeResp(http.client.IncompleteRead(b"partial", 100), {}),
+    )
+    with pytest.raises(RuntimeError, match="incomplete response"):
+        adv.http_get("https://example.invalid/Item.csv")
+
+    empty_cache = tmp_path / "empty_cache"
+    rc = adv.run(["cleanup", "--state", str(FIXTURE), "--cache-dir", str(empty_cache), "--no-market", "--no-positions"])
+    assert rc == 2
+    assert any(line.startswith("error: incomplete response") for line in capsys.readouterr().err.splitlines())
+
+
+def test_game_version_change_refreshes_sheets_patch_day_rechecks_and_short_circuits_offline(tmp_path, monkeypatch, capsys):
+    """TOF-31: missing version record refreshes, patch-day identical sheets recheck later, and offline stops after 1 failure."""
+    from advisor import bagmess as bm, ventures as vn
+
+    adv._SHEET_REFRESH_FAILED.clear()
+    fetched: list[str] = []
+    version_tag = "v1"
+
+    def fake_fetch(name: str) -> str:
+        fetched.append(name)
+        return f"key,0\n#,Name\nint32,str\n1,{name}-{version_tag}\n"
+
+    # 1. Pre-existing cached sheet with NO sheet_versions.json must refresh when gameVersion is given
+    # (and keep the old copy if offline, stopping after the first failure rather than trying all 8).
+    csv_dir = tmp_path / "csv"
+    csv_dir.mkdir()
+    for name in adv.SHEETS:
+        (csv_dir / f"{name}.csv").write_text(f"key,0\n#,Name\nint32,str\n1,{name}-legacy\n", encoding="utf-8")
+
+    attempts: list[str] = []
+
+    def fail_fetch(name: str) -> str:
+        attempts.append(name)
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(adv, "fetch_sheet_text", fail_fetch)
+    adv.ensure_sheets(tmp_path, game_version="2026.01.01.0000.0000")
+    assert len(attempts) == 1  # short-circuits after first failure instead of retrying all 8 sheets
+    assert "keeping cached copies" in capsys.readouterr().err
+    assert "Item-legacy" in (csv_dir / "Item.csv").read_text(encoding="utf-8")
+
+    # Back online (new run): clears per-run failure set and refreshes legacy sheets.
+    adv._SHEET_REFRESH_FAILED.clear()
+    monkeypatch.setattr(adv, "fetch_sheet_text", fake_fetch)
+    adv.ensure_sheets(tmp_path, game_version="2026.01.01.0000.0000")
+    bm.ensure_gear_sheets(tmp_path, base_ready=True, game_version="2026.01.01.0000.0000")
+    vn.ensure_venture_sheets(tmp_path, game_version="2026.01.01.0000.0000")
+    assert "Item-v1" in (csv_dir / "Item.csv").read_text(encoding="utf-8")
+    fetched.clear()
+
+    # Same gameVersion does not re-download.
+    adv.ensure_sheets(tmp_path, game_version="2026.01.01.0000.0000")
+    assert fetched == []
+
+    # 2. Patch day: gameVersion bumps to 7.2, but upstream still serves v1 content -> do not stamp 7.2 yet.
+    t0 = 1_700_000_000.0
+    adv.ensure_sheet_set(tmp_path, ["Item"], game_version="2026.02.01.0000.0000", now=t0)
+    assert fetched == ["Item"]
+    fetched.clear()
+
+    # Within 4 hours: throttled (no repeat download).
+    adv.ensure_sheet_set(tmp_path, ["Item"], game_version="2026.02.01.0000.0000", now=t0 + 60)
+    assert fetched == []
+
+    # After 4 hours, upstream updates to v2: picks up v2 and stamps 7.2!
+    version_tag = "v2"
+    adv.ensure_sheet_set(tmp_path, ["Item"], game_version="2026.02.01.0000.0000", now=t0 + adv.PATCH_RECHECK_INTERVAL + 1)
+    assert fetched == ["Item"]
+    assert "Item-v2" in (csv_dir / "Item.csv").read_text(encoding="utf-8")
+    fetched.clear()
+
+    # Once stamped 7.2, subsequent runs do not re-download.
+    adv.ensure_sheet_set(tmp_path, ["Item"], game_version="2026.02.01.0000.0000", now=t0 + adv.PATCH_RECHECK_INTERVAL * 2)
+    assert fetched == []
+
+
+
+
+def test_kept_material_stays_in_list_with_synced_preferences(cache_dir, net, tmp_path, monkeypatch):
+    """The in-game list must allow Stop keeping, even on a synced snapshot without local files."""
+    state = _state_41(tmp_path, completed_extra=[9001, 91003])
+    raw = json.loads(state.read_text())
+    raw['keep'] = [30021]
+    state.write_text(json.dumps(raw))
+    local = tmp_path / 'keep.json'
+    monkeypatch.setattr(adv, 'DEFAULT_KEEP', local)
+    dest = tmp_path / 'verdicts.json'
+
+    def tonic(*extra):
+        assert adv.run(['verdicts', '--state', str(state), '--out', str(dest), '--cache-dir', str(cache_dir),
+                        '--no-positions', '--no-market', *extra]) == 0
+        return json.loads(dest.read_text())['verdicts']['30021:nq']
+
+    row = tonic()
+    assert (row['action'], row['quantity'], row['where']) == ('KEEP', 4, ['Bags'])
+    assert tonic('--keep-file', str(local))['action'] == 'DISCARD'
+    adv.save_keep(local, set())
+    assert tonic()['action'] == 'DISCARD'

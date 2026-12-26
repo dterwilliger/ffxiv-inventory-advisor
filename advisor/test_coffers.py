@@ -209,7 +209,7 @@ def test_held_coffers_skips_market_listings_and_names_the_retainer_page():
 def test_run_coffers_end_to_end(tmp_path, monkeypatch, capsys):
     data = make_data(gear(1, "Augmented Scaevan Magitek Hanger", 400, 70, RDM), gear(2, "Old Cane", 300, 60, WHM, stats=MND))
     cdata = cf.CofferData(coffers={900: coffer()})
-    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda cache_dir, refresh=False: tmp_path)
+    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda cache_dir, refresh=False, game_version=None: tmp_path)
     monkeypatch.setattr(bm, "load_gear", lambda csv_dir: data)
     monkeypatch.setattr(cf, "load_coffers", lambda csv_dir, d: cdata)
     state = {"writtenAt": "2026-10-31T13:00:00Z", "character": {"name": "Fixture Character", "world": "Gilgamesh"},
@@ -323,7 +323,7 @@ def test_an_armoury_piece_that_also_covers_the_job_does_not_pin_it():
 
 def _sell_state(tmp_path, monkeypatch):
     data = make_data(gear(1, "Augmented Scaevan Magitek Hanger", 400, 70, RDM))
-    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda cache_dir, refresh=False: tmp_path)
+    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda cache_dir, refresh=False, game_version=None: tmp_path)
     monkeypatch.setattr(bm, "load_gear", lambda csv_dir: data)
     monkeypatch.setattr(cf, "load_coffers", lambda csv_dir, d: cf.CofferData(coffers={900: coffer(jobs=RDM)}))
     state = {"writtenAt": "2026-11-03T19:50:00Z", "character": {"name": "Fixture Character", "world": "Gilgamesh"},
@@ -388,7 +388,7 @@ def test_coffers_warns_when_saddlebag_not_read_and_stays_quiet_when_read_empty(t
     figmental = cf.Coffer(id=901, name="Figmental Weapon Coffer", slot="MainHand", level=1, ilvl=1,
                           jobs=WHM, contents={"WHM": 10})
     cdata = cf.CofferData(coffers={901: figmental})
-    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda cache_dir, refresh=False: tmp_path)
+    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda cache_dir, refresh=False, game_version=None: tmp_path)
     monkeypatch.setattr(bm, "load_gear", lambda csv_dir: data)
     monkeypatch.setattr(cf, "load_coffers", lambda csv_dir, d: cdata)
 

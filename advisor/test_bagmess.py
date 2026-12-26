@@ -1100,7 +1100,10 @@ def test_verdicts_export_carries_gear_beside_materials(sheets, tmp_path, monkeyp
     rc, verdicts = _verdicts_with_gear(sheets, tmp_path, monkeypatch)
     assert rc == 0
     assert verdicts["100:nq"] == {"itemId": 100, "hq": False, "name": "Old Helm", "action": "EXPERT",
-                                  "summary": "EXPERT: green: 250 seals", "marketMin": None}
+                                  "summary": "EXPERT: green: 250 seals", "marketMin": None,
+                                  "quantity": 1, "where": ["Bags"]}
+    assert verdicts["101:nq"]["quantity"] == 2
+    assert verdicts["101:nq"]["where"] == ["Armoury Head", "Bags"]
     assert verdicts["101:nq"]["action"] == "KEEP"
     assert verdicts["101:nq"]["summary"] == ("2 copies differ. KEEP 1 (Armoury Head): best for PLD 50"
                                              " | DESYNTH 1 (Bags): as ARM")
@@ -1195,3 +1198,22 @@ def test_verdicts_export_keeps_materials_when_gear_sheets_are_missing(sheets, tm
     assert rc == 0
     assert "101:nq" not in verdicts and verdicts
     assert "gear is left out of verdicts.json (no network)" in capsys.readouterr().err
+
+
+def test_synced_look_only_applies_without_local_or_explicit_answers(sheets, tmp_path, monkeypatch):
+    """The same gear advice should follow a synced snapshot unless this machine overrides it."""
+    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda *a, **k: sheets)
+    local = tmp_path / "glamour.json"
+    monkeypatch.setattr(bm, "DEFAULT_ANSWERS", local)
+    _verdicts_with_gear(sheets, tmp_path, monkeypatch, glamour={"yes": [100], "no": []})
+    dest = tmp_path / "verdicts.json"
+
+    def helm(*extra):
+        assert adv.run(["verdicts", "--state", str(tmp_path / "state.json"), "--cache-dir", str(tmp_path / "cache"),
+                        "--no-market", "--no-positions", "--no-shops", "--out", str(dest), *extra]) == 0
+        return json.loads(dest.read_text())["verdicts"]["100:nq"]["action"]
+
+    assert helm() == "DRESSER"
+    assert helm("--answers", str(local)) == "EXPERT"
+    bm.save_answers(local, {"yes": set(), "no": {100}})
+    assert helm() == "EXPERT"

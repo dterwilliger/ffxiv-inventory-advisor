@@ -9,8 +9,38 @@
     to the dll in the output folder (plus a latest.zip under bin\x64\Release\InventoryAdvisor\).
   -->
   <PropertyGroup>
-    <Version>0.13.1.0</Version>
+    <Version>0.14.0.0</Version>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <BundlePythonRuntime Condition="'$(BundlePythonRuntime)' == ''">true</BundlePythonRuntime>
+    <PythonCommand Condition="'$(PythonCommand)' == ''">python</PythonCommand>
+    <PythonRuntimeDir Condition="'$(PythonRuntimeDir)' == ''">$(MSBuildProjectDirectory)\obj\python-runtime</PythonRuntimeDir>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="..\..\advisor\*.py"
+             Exclude="..\..\advisor\test_*.py;..\..\advisor\conftest.py"
+             Link="advisor\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\advisor\layout.json"
+             Link="advisor\layout.json"
+             CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\tools\itemodr_parse.py;..\..\tools\itemfdr_parse.py"
+             Link="tools\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="FetchAndIncludePythonRuntime"
+          BeforeTargets="AssignTargetPaths"
+          Condition="'$(BundlePythonRuntime)' == 'true'">
+    <Exec Command="$(PythonCommand) &quot;..\..\tools\fetch_python_runtime.py&quot; --dest &quot;$(PythonRuntimeDir)&quot;"
+          WorkingDirectory="$(MSBuildProjectDirectory)" />
+    <ItemGroup>
+      <_PythonRuntimeFiles Include="$(PythonRuntimeDir)\**\*"
+                           Exclude="$(PythonRuntimeDir)\.runtime-stamp.json" />
+      <Content Include="@(_PythonRuntimeFiles)"
+               Link="python\%(_PythonRuntimeFiles.RecursiveDir)%(_PythonRuntimeFiles.Filename)%(_PythonRuntimeFiles.Extension)"
+               CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 </Project>
