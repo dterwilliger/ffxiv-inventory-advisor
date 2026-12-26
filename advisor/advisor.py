@@ -33,9 +33,9 @@ from pathlib import Path
 from typing import Container, Iterable
 
 try:  # package import (tests, python -m advisor.advisor)
-    from advisor.layout import DEFAULT_LAYOUT, SEED_LAYOUT, LayoutError, load_layout
+    from advisor.layout import DEFAULT_LAYOUT, SEED_LAYOUT, LayoutError, appdata_dir, load_layout, user_file
 except ImportError:  # python advisor/advisor.py puts advisor/ itself on sys.path
-    from layout import DEFAULT_LAYOUT, SEED_LAYOUT, LayoutError, load_layout  # type: ignore[no-redef]
+    from layout import DEFAULT_LAYOUT, SEED_LAYOUT, LayoutError, appdata_dir, load_layout, user_file  # type: ignore[no-redef]
 
 VERSION = "0.1"
 USER_AGENT = f"ffxiv-inventory-advisor/{VERSION}"
@@ -85,8 +85,7 @@ RANK = {"SAFE": 0, "UNKNOWN": 1, "OPEN": 2}
 
 
 def default_state_path() -> Path:
-    appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-    return Path(appdata) / "XIVLauncher" / "pluginConfigs" / "InventoryAdvisor" / "state.json"
+    return appdata_dir() / "XIVLauncher" / "pluginConfigs" / "InventoryAdvisor" / "state.json"
 
 
 def default_verdicts_path() -> Path:
@@ -95,6 +94,36 @@ def default_verdicts_path() -> Path:
 
 def log(msg: str) -> None:
     print(msg, file=sys.stderr)
+
+
+def command_prefix() -> str:
+    """How to start this advisor from the shell the player is in: the script path as they typed
+    it, so a printed command can be pasted back from the same folder."""
+    script = sys.argv[0] if sys.argv else ""
+    if Path(script).name != "advisor.py":
+        script = "advisor/advisor.py"
+    if " " in script:
+        script = f'"{script}"'
+    return f"{'python' if os.name == 'nt' else 'python3'} {script}"
+
+
+def command(rest: str) -> str:
+    return f"{command_prefix()} {rest}"
+
+
+def write_json_file(path: Path, payload: dict, indent: int = 1) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=indent)
+        f.write("\n")
+
+
+def result_meta(mode: str, written_at: str | None = None, saddlebag: bool | None = None) -> dict:
+    """The "meta" object every --json result carries."""
+    meta = {"version": VERSION, "mode": mode}
+    if saddlebag is not None:
+        meta.update(writtenAt=written_at, saddlebagRead=saddlebag)
+    return meta
 
 
 # --------------------------------------------------------------------------
@@ -385,6 +414,7 @@ class Inventory:
     caught_fish: set[int] | None = None      # FishParameter row ids caught, from state.json caughtFish
     retainer_meta: dict[str, dict] = field(default_factory=dict)  # retainer name -> optional metadata (classJob, level, ventureId, ...)
     saddlebag_loaded: bool | None = None  # True/False from plugin 0.11.4.0+, None on older dumps
+    raw: dict = field(default_factory=dict)   # the parsed state.json this was read from
 
 
 HQ_ID_OFFSET = 1_000_000
@@ -488,6 +518,7 @@ def load_state(path: Path) -> Inventory:
         caught_fish=caught_fish,
         retainer_meta=retainer_meta,
         saddlebag_loaded=saddlebag_loaded,
+        raw=state,
     )
 
 
@@ -902,7 +933,7 @@ COLUMNS = [
     ("gated", "gated", 5),
     ("open recipe examples", "openExamples", 78),
     ("vendor", "vendorPrice", 6),
-    ("market min", "market", 12),
+    ("market min", "market", 24),
     ("velocity", "dailyVelocity", 8),
     ("verdict", "verdict", 7),
 ]
@@ -963,8 +994,7 @@ def format_table(rows: list[dict]) -> str:
 
 
 def write_json(path: Path, rows: list[dict], meta: dict) -> None:
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump({"meta": meta, "items": rows}, f, indent=1)
+    write_json_file(path, {"meta": meta, "items": rows})
 
 
 CSV_FIELDS = ["itemId", "name", "quantity", "hq", "category", "locations", "craftable", "uses", "logUses", "directUses", "downstreamUses", "done", "gated",
@@ -1003,9 +1033,8 @@ MARKET_TAX = 0.05            # the market board keeps 5% of a sale
 REBUY_MAX_LOSS = 1_000       # #12: rebuyable counts when buying one back costs at most this much more than selling it earned
 ALWAYS_KEEP_ITEMS = {"Glamour Dispeller"}
 ALWAYS_KEEP_SUFFIXES = ("Dark Matter",)   # Grade 1 to Grade 8 Dark Matter
-DEFAULT_KEEP = Path.home() / ".config" / "ffxiv-advisor" / "keep.json"
+DEFAULT_KEEP = user_file("keep.json")
 STALE_MINUTES = 10
-MIN_RETAINERS = 3
 
 
 def cleanup_group(entry: Entry) -> tuple[str, bool] | None:
@@ -1260,7 +1289,7 @@ CLEANUP_COLUMNS = [
     ("hq", "hq", 2),
     ("where", "where", 26),
     ("vendor", "vendorPrice", 6),
-    ("market min", "market", 12),
+    ("market min", "market", 24),
     ("stack value", "stackValue", 11),
     ("action", "action", 7),
     ("notes", "notes", 160),
@@ -1341,8 +1370,6 @@ def cleanup_header(inv: Inventory, scope: str | None, threshold: int | None, now
         warnings.append(f"dump is {age_min} min old")
     if inv.completed is not None and not inv.job_levels:
         warnings.append("no job levels in the dump (plugin older than 0.2.0.0?), so no CRAFT actions")
-    if len(inv.retainers) < MIN_RETAINERS:
-        warnings.append(f"only {len(inv.retainers)} retainer(s) in the dump; open each retainer in game and wait for a fresh write")
     if not saddlebag_read(inv):
         warnings.append(SADDLEBAG_WARNING)
     if warnings:
@@ -1380,7 +1407,8 @@ def cleanup_footer(groups: list[tuple[str, list[dict]]], crafts: dict[int, dict]
         names: dict[str, int] = defaultdict(int)
         for r in kept:
             names[r["name"] + (" HQ" if r["hq"] else "")] += r["quantity"]
-        line += "\nkept (advisor cleanup keep): " + ", ".join(f"{n} x{q}" for n, q in names.items())
+        line += "\nkept: " + ", ".join(f"{n} x{q}" for n, q in names.items())
+        line += f'\nstop keeping one: {command("cleanup unkeep")} "ITEM NAME"'
     if any(p.endswith("*") for _, rows in groups for r in rows for p in r.get("positions", [])):
         line += "\n* retainer tab:slot assumes 35 per tab (unverified, #23); bag t:slot and saddlebag L/R are verified"
     return line
@@ -1411,7 +1439,9 @@ actions:
   DISCARD  nobody takes it
   USE      it teaches something you have not learned yet: use it to learn it
 
-`advisor cleanup keep <item>` keeps an item off the list (keep forget <item>, keep list)."""
+Keep an item off the list:   {cmd} cleanup keep "ITEM NAME"
+Stop keeping it:             {cmd} cleanup unkeep "ITEM NAME"
+See what you keep:           {cmd} cleanup keep list"""
 
 PLAN_DESCRIPTION = """Plan: the cleanup list as a numbered checklist for one session, checking bag space (140) at
 every step: 1. sell VENDOR and DISCARD stacks from your bags, 2. deposit, only when the bags
@@ -1421,13 +1451,21 @@ bags), and only where the storage layout puts each kind of item (asking when tha
 again for the selling pass. Warns when the bags cannot take the venture rewards yet. Takes the
 same options as cleanup, plus --layout and --ventures and without --csv."""
 
+VERDICTS_DESCRIPTION = """Verdicts: write cleanup's advice for materials and bagmess's for gear to verdicts.json, which the
+plugin reads to show one line when you hover an item in game. It takes cleanup's options; --out (or
+--verdicts PATH) chooses where verdicts.json goes. --json writes a copy of it; --csv writes cleanup's
+material rows only, without gear."""
 
-def build_cleanup_parser(prog: str = "advisor cleanup") -> argparse.ArgumentParser:
-    plan = prog.endswith("plan")
+
+def build_cleanup_parser(name: str = "cleanup") -> argparse.ArgumentParser:
+    plan = name == "plan"
+    verdicts = name == "verdicts"
+    descriptions = {"cleanup": CLEANUP_DESCRIPTION.format(cmd=command_prefix()), "plan": PLAN_DESCRIPTION,
+                    "verdicts": VERDICTS_DESCRIPTION}
     p = argparse.ArgumentParser(
-        prog=prog,
+        prog=command(name),
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        description=PLAN_DESCRIPTION if plan else CLEANUP_DESCRIPTION,
+        description=descriptions[name],
     )
     p.add_argument("--itemodr", type=Path, default=None,
                    help="ITEMODR.DAT for on-screen positions (default: the single character folder's file)")
@@ -1438,7 +1476,7 @@ def build_cleanup_parser(prog: str = "advisor cleanup") -> argparse.ArgumentPars
                    help="the old rule (2026-09-19): LIST only at this many gil per unit, or a stack worth "
                         f"{STACK_MULTIPLIER}x it, VENDOR otherwise. Default: LIST whenever the board takes it")
     p.add_argument("--keep-file", type=Path, default=DEFAULT_KEEP,
-                   help=f"items you keep, set with `advisor cleanup keep <item>` (default: {DEFAULT_KEEP})")
+                   help=f"items you keep, set with the cleanup keep command (default: {DEFAULT_KEEP})")
     p.add_argument("--world", default=None, help="world or data center for prices (default: the character's world)")
     p.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR,
                    help=f"where sheets and market responses are cached (default: {DEFAULT_CACHE_DIR})")
@@ -1449,7 +1487,8 @@ def build_cleanup_parser(prog: str = "advisor cleanup") -> argparse.ArgumentPars
     p.add_argument("--no-shops", action="store_true",
                    help="leave out items an NPC sells for gil (#12); skips the shop sheets")
     p.add_argument("--json", type=Path, default=None,
-                   help="also write the plan as JSON" if plan else "also write the grouped result as JSON")
+                   help="also write the plan as JSON" if plan else
+                        "also write a copy of verdicts.json here" if verdicts else "also write the grouped result as JSON")
     if plan:
         p.add_argument("--layout", type=Path, default=None,
                        help=f"the storage layout: which kind of item goes where (#13). Default: {DEFAULT_LAYOUT}, "
@@ -1458,9 +1497,13 @@ def build_cleanup_parser(prog: str = "advisor cleanup") -> argparse.ArgumentPars
                        help=f"bag slots to keep free for venture rewards, which land in the bags (#14). "
                             f"Default: {VENTURE_STACKS_PER_RETAINER} per retainer; 0 when no venture is out")
     else:
-        p.add_argument("--csv", type=Path, default=None, help="also write the rows as CSV")
+        p.add_argument("--csv", type=Path, default=None,
+                       help="also write cleanup's material rows as CSV (no gear)" if verdicts else "also write the rows as CSV")
         p.add_argument("--verdicts", nargs="?", const="", default=None,
-                       help="also write verdicts.json atomically (default: plugin config folder)")
+                       help="where to write verdicts.json, as --out does" if verdicts else
+                            "also write verdicts.json atomically (default: plugin config folder)")
+        p.add_argument("--answers", type=Path, default=None,
+                       help="glamour answers for the gear lines in verdicts.json (default: bagmess's)")
     p.add_argument("--no-table", action="store_true", help="do not print to stdout")
     return p
 
@@ -1528,7 +1571,7 @@ def unlock_keepers(inv: Inventory, data: StaticData, unlocks: dict[int, bool], h
     return out
 
 
-def compute_cleanup(args: argparse.Namespace) -> dict | int:
+def compute_cleanup(args: argparse.Namespace, export: bool = False) -> dict | int:
     """Everything cleanup and plan share: the grouped rows with actions, the crafts, the
     materials kept for later, header and footer. An int is an exit code."""
     state_path = args.state or default_state_path()
@@ -1537,7 +1580,7 @@ def compute_cleanup(args: argparse.Namespace) -> dict | int:
         return 2
     inv = load_state(state_path)
     groups = group_for_cleanup(inv.entries, inv.retainers)
-    if not groups:
+    if not groups and not export:   # verdicts.json also holds gear worn, in the armoury or stored
         log("no items in bags, saddlebag or retainers")
         return 1
 
@@ -1619,18 +1662,19 @@ def save_keep(path: Path, ids: set[int]) -> None:
         json.dump({"keep": sorted(ids)}, f, indent=1)
 
 
-def run_keep(argv: list[str]) -> int:
-    """advisor cleanup keep <item> | keep forget <item> | keep list (#41)."""
+def run_keep(argv: list[str], forget: bool = False) -> int:
+    """cleanup keep <item> | keep forget <item> | unkeep <item> | keep list (#41)."""
     p = argparse.ArgumentParser(
-        prog="advisor cleanup keep",
+        prog=command("cleanup " + ("unkeep" if forget else "keep")),
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        description="""Keep an item off cleanup's sell actions (LIST, VENDOR, DISCARD), e.g. a material you want to hold on to.
-CRAFT still applies. Gear is kept with `advisor bagmess keep <item>` (the same file).
+        description=f"""Keep an item off cleanup's sell actions (LIST, VENDOR, DISCARD), e.g. a material you want to hold on to.
+CRAFT still applies. Gear is kept with the bagmess keep command (the same file).
 
-  advisor cleanup keep Copper Ore         keep it
-  advisor cleanup keep forget Copper Ore  stop keeping it
-  advisor cleanup keep list               what you keep""")
+  {command("cleanup keep")} "Copper Ore"    keep it
+  {command("cleanup unkeep")} "Copper Ore"  stop keeping it (also: keep forget "Copper Ore")
+  {command("cleanup keep")} list            what you keep (also: keep --list)""")
     p.add_argument("words", nargs="*", help="an item name, part of one, or an id; or 'list'; or 'forget <item>'")
+    p.add_argument("--list", action="store_true", help="show what you keep")
     p.add_argument("--keep-file", type=Path, default=DEFAULT_KEEP, help=f"where answers are stored (default: {DEFAULT_KEEP})")
     p.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR,
                    help=f"where the datamining sheets are cached (default: {DEFAULT_CACHE_DIR})")
@@ -1638,12 +1682,13 @@ CRAFT still applies. Gear is kept with `advisor bagmess keep <item>` (the same f
     data = load_static(ensure_sheets(args.cache_dir))
     ids = load_keep(args.keep_file)
     words = list(args.words)
-    if words[:1] == ["list"]:
+    if args.list or words[:1] == ["list"]:
         names = sorted(data.item_name(i) for i in ids)
         print("keep: " + (", ".join(names) if names else "none"))
         return 0
-    forget = words[:1] == ["forget"]
-    query = " ".join(words[1:] if forget else words).strip()
+    if words[:1] == ["forget"]:
+        forget, words = True, words[1:]
+    query = " ".join(words).strip()
     if not query:
         log("name an item")
         return 2
@@ -1659,7 +1704,8 @@ CRAFT still applies. Gear is kept with `advisor bagmess keep <item>` (the same f
         return 1
     iid = found[0]
     if is_gear(data, iid) and not forget:
-        log(f"{data.item_name(iid)} is gear: cleanup never lists gear; keep it with `advisor bagmess keep <item>`")
+        log(f"{data.item_name(iid)} is gear: cleanup never lists gear; keep it with: "
+            f'{command("bagmess keep")} "{data.item_name(iid)}"')
         return 1
     if forget:
         ids.discard(iid)
@@ -1699,8 +1745,26 @@ def verdict_summary(row: dict) -> str:
     return " ".join(text.splitlines())
 
 
-def build_verdicts_payload(result: list[tuple[str, list[dict]]], written_at: str | None = None) -> dict:
-    """Build verdicts.json payload from cleanup rows, keyed by item id and HQ (#16)."""
+def gear_verdicts(args: argparse.Namespace, inv: Inventory, sdata: StaticData) -> dict[str, dict]:
+    """bagmess's hover lines for gear. A failure warns and leaves the materials' lines to be written."""
+    try:
+        from advisor import bagmess
+    except ImportError:   # run as a script: advisor/ itself is on sys.path
+        import bagmess  # type: ignore[no-redef]
+    try:
+        data, verdicts, _, _, market, unchecked = bagmess.evaluate(
+            inv.raw, cache_dir=args.cache_dir, answers=args.answers or bagmess.DEFAULT_ANSWERS,
+            keep_file=args.keep_file, refresh=args.refresh_static, no_market=args.no_market, world=args.world,
+            sdata=sdata)
+        return bagmess.hover_entries(verdicts, data, market, unchecked)
+    except Exception as e:
+        log(f"WARNING: gear is left out of verdicts.json ({e})")
+        return {}
+
+
+def build_verdicts_payload(result: list[tuple[str, list[dict]]], written_at: str | None = None,
+                           gear: dict[str, dict] | None = None, content_id: object = None) -> dict:
+    """Build verdicts.json payload from cleanup rows and bagmess gear lines, keyed by item id and HQ (#16)."""
     ts = written_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     verdicts: dict[str, dict] = {}
     listed_keys: set[str] = set()
@@ -1722,7 +1786,17 @@ def build_verdicts_payload(result: list[tuple[str, list[dict]]], written_at: str
                 listed_keys.add(key)
             else:
                 listed_keys.discard(key)
-    return {"version": 1, "writtenAt": ts, "verdicts": verdicts}
+    payload = {"version": 1, "writtenAt": ts, "verdicts": {**(gear or {}), **verdicts}}
+    if content_id not in (None, "", 0, "0"):
+        payload["characterContentId"] = str(content_id)   # a string: the id exceeds a JSON double
+    return payload
+
+
+def export_payload(args: argparse.Namespace, out: dict) -> dict:
+    """verdicts.json for one compute_cleanup result: the same snapshot for materials and gear."""
+    inv = out["inv"]
+    return build_verdicts_payload(out["result"], gear=gear_verdicts(args, inv, out["data"]),
+                                  content_id=inv.character.get("contentId"))
 
 
 def write_json_atomic(path: Path, payload: dict) -> None:
@@ -1742,17 +1816,21 @@ def write_json_atomic(path: Path, payload: dict) -> None:
 
 
 def run_verdicts(argv: list[str]) -> int:
-    """advisor verdicts: export cleanup verdicts atomically to verdicts.json (#16)."""
-    p = build_cleanup_parser("advisor verdicts")
+    """advisor verdicts: export cleanup and gear verdicts atomically to verdicts.json (#16)."""
+    p = build_cleanup_parser("verdicts")
     p.add_argument("--out", type=Path, default=None,
                    help="where to write verdicts.json (default: plugin config folder)")
     args = p.parse_args(argv)
-    out = compute_cleanup(args)
+    out = compute_cleanup(args, export=True)
     if isinstance(out, int):
         return out
-    dest = args.out or default_verdicts_path()
-    payload = build_verdicts_payload(out["result"])
+    dest = args.out or (Path(args.verdicts) if args.verdicts else default_verdicts_path())
+    payload = export_payload(args, out)
     write_json_atomic(dest, payload)
+    if args.json:
+        write_json_file(args.json, payload)
+    if args.csv:
+        write_cleanup_csv(args.csv, out["result"])
     if not args.no_table:
         if not saddlebag_read(out["inv"]):
             print(f"WARNING: {SADDLEBAG_WARNING}")
@@ -1763,17 +1841,16 @@ def run_verdicts(argv: list[str]) -> int:
 
 
 def run_cleanup(argv: list[str]) -> int:
-    if argv and argv[0] == "keep":
-        return run_keep(argv[1:])
+    if argv and argv[0] in ("keep", "unkeep"):
+        return run_keep(argv[1:], forget=argv[0] == "unkeep")
     args = build_cleanup_parser().parse_args(argv)
-    out = compute_cleanup(args)
+    out = compute_cleanup(args, export=args.verdicts is not None)
     if isinstance(out, int):
         return out
     inv, result, keeping, header, footer, scope = (out["inv"], out["result"], out["keeping"],
                                                    out["header"], out["footer"], out["scope"])
     meta = {
-        "version": VERSION,
-        "mode": "cleanup",
+        **result_meta("cleanup"),
         "source": inv.source,
         "writtenAt": inv.written_at,
         "character": inv.character,
@@ -1787,16 +1864,16 @@ def run_cleanup(argv: list[str]) -> int:
         "footer": footer,
     }
     if args.json:
-        with open(args.json, "w", encoding="utf-8") as f:
-            json.dump({"meta": meta, "groups": [{"name": n, "items": [dict(r, where=_cleanup_where(r)) for r in rows]}
-                                                for n, rows in result],
-                       "keeping": [dict(r, why=keep_reason(r)) for r in keeping],
-                       "kept": [dict(r, where=_cleanup_where(r)) for r in out["kept"]]}, f, indent=1)
+        write_json_file(args.json, {
+            "meta": meta,
+            "groups": [{"name": n, "items": [dict(r, where=_cleanup_where(r)) for r in rows]} for n, rows in result],
+            "keeping": [dict(r, why=keep_reason(r)) for r in keeping],
+            "kept": [dict(r, where=_cleanup_where(r)) for r in out["kept"]]})
     if args.csv:
         write_cleanup_csv(args.csv, result)
     if getattr(args, "verdicts", None) is not None:
         verdicts_path = Path(args.verdicts) if args.verdicts else default_verdicts_path()
-        write_json_atomic(verdicts_path, build_verdicts_payload(result))
+        write_json_atomic(verdicts_path, export_payload(args, out))
 
     if not args.no_table:
         try:
@@ -2369,13 +2446,13 @@ def format_plan(plan: dict, header_first: str) -> str:
         section("Craft", ["nothing to craft"])
     if plan["short"]:
         out.append("   (not found anywhere: " + ", ".join(plan["short"]) + ")")
-    section("Run cleanup again", ["python advisor/advisor.py cleanup",
+    section("Run cleanup again", [command("cleanup"),
                                   "Products marked 'then sell it' and the remaining LIST stacks are the selling pass."])
     return "\n".join(out)
 
 
 def run_plan(argv: list[str]) -> int:
-    args = build_cleanup_parser("advisor plan").parse_args(argv)
+    args = build_cleanup_parser("plan").parse_args(argv)
     out = compute_cleanup(args)
     if isinstance(out, int):
         return out
@@ -2387,8 +2464,8 @@ def run_plan(argv: list[str]) -> int:
     plan = build_plan(out["inv"], out["data"], out["result"], out["crafts"], order=out["order"], layout=layout,
                       ventures=args.ventures)
     if args.json:
-        with open(args.json, "w", encoding="utf-8") as f:
-            json.dump({"meta": {"version": VERSION, "mode": "plan", "writtenAt": out["inv"].written_at}, "plan": plan}, f, indent=1)
+        meta = result_meta("plan", out["inv"].written_at, saddlebag_read(out["inv"]))
+        write_json_file(args.json, {"meta": meta, "plan": plan})
     if not args.no_table:
         try:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
@@ -2409,33 +2486,37 @@ def run_plan(argv: list[str]) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="advisor",
+        prog=command_prefix(),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="""Read-only FFXIV inventory advisor. It reads the InventoryAdvisor plugin's state.json and
 never touches the game.
 
-commands (each has its own --help):
-  advisor cleanup                one action per stack for recipe materials (food and potions only
-                                 when a recipe uses them): CRAFT, LIST, VENDOR, DISCARD, USE,
-                                 in the game's Sort order
-  advisor cleanup keep <item>    never sell this item (also: keep forget <item>, keep list)
-  advisor verdicts               export cleanup verdicts atomically to verdicts.json
-  advisor plan                   the cleanup list as a numbered checklist for one session
-                                 (sell, deposit, withdraw, craft), checking bag space
-  advisor bagmess                one action per piece of gear (Best, Recipe, Armoire, Glamour,
-                                 Materia, Expert delivery, Synthesis, Sell)
-  advisor bagmess glamour ...    record which looks you want (yes, no, forget, list)
-  advisor bagmess keep <item>    keep a piece of gear (also: unkeep <item>, keep --list)
-  advisor coffers                which job to open each gear coffer on, checked against
-                                 everything each job owns, retainers and storage included
-  advisor ventures               rank 1-hour procurement ventures by how many new
-                                 crafting-log recipes they unlock
-  advisor batch                  all unfinished crafting-log checkboxes craftable from
-                                 current holdings (with sub-crafts and pull list)
-  advisor market                 reprice diff for active listings and best-N candidates
-                                 to fill empty retainer market slots
-  advisor [options]              with no command: the full per-item table below
-                                 (recipes that use each item, done or not, prices, verdict)""",
+commands (add --help after any of them for its options):
+  cleanup               one action per stack for recipe materials (food and potions only
+                        when a recipe uses them): CRAFT, LIST, VENDOR, DISCARD, USE,
+                        in the game's Sort order
+  cleanup keep ITEM     never sell this item (also: cleanup unkeep ITEM, cleanup keep list)
+  verdicts              write cleanup's and gear advice to verdicts.json for the in-game hover line
+  plan                  the cleanup list as a numbered checklist for one session
+                        (sell, deposit, withdraw, craft), checking bag space
+  bagmess               one action per piece of gear (Best, Recipe, Armoire, Glamour,
+                        Materia, Expert delivery, Synthesis, Sell)
+  bagmess glamour ...   record which looks you want (yes, no, forget, list)
+  bagmess keep ITEM     keep a piece of gear (also: bagmess unkeep ITEM, bagmess keep list)
+  coffers               which job to open each gear coffer on, checked against
+                        everything each job owns, retainers and storage included
+  ventures              rank 1-hour procurement ventures by how many new
+                        crafting-log recipes they unlock
+  batch                 all unfinished crafting-log checkboxes craftable from
+                        current holdings (with sub-crafts and pull list)
+  market                reprice diff for active listings and best-N candidates
+                        to fill empty retainer market slots
+  shops ITEM            who sells an item for gil, and what it trades for
+  (no command)          the full per-item table: recipes that use each item, done or
+                        not, prices, verdict
+
+exit codes: 0 done; 1 nothing matched (no items, or a name matching none or several);
+2 could not run (wrong arguments, a missing or unreadable file, a failed download).""",
     )
     p.add_argument("--state", type=Path, default=None,
                    help="InventoryAdvisor state.json (default: %%APPDATA%%\\XIVLauncher\\pluginConfigs\\InventoryAdvisor\\state.json)")
@@ -2469,6 +2550,16 @@ commands (each has its own --help):
 
 def run(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["help"]:
+        argv = argv[1:] + ["--help"]
+    try:
+        return dispatch(argv)
+    except (OSError, RuntimeError, json.JSONDecodeError) as e:
+        log(f"error: {e}")
+        return 2
+
+
+def dispatch(argv: list[str]) -> int:
     if argv and argv[0] == "cleanup":
         return run_cleanup(argv[1:])
     if argv and argv[0] == "verdicts":
@@ -2511,6 +2602,9 @@ def run(argv: list[str] | None = None) -> int:
         except ImportError:   # run as a script: advisor/ itself is on sys.path
             import market  # type: ignore[no-redef]
         return market.run_market(argv[1:])
+    if argv and not argv[0].startswith("-"):
+        log(f"unknown command {argv[0]!r}; see: {command('--help')}")
+        return 2
     args = build_parser().parse_args(argv)
     filters = [f.strip() for chunk in args.container for f in chunk.split(",") if f.strip()]
 
@@ -2562,7 +2656,7 @@ def run(argv: list[str] | None = None) -> int:
         rows = [r for r in rows if r["uses"] > 0]
 
     meta = {
-        "version": VERSION,
+        **result_meta("table"),
         "source": inv.source,
         "writtenAt": inv.written_at,
         "character": inv.character,

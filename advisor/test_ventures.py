@@ -1,6 +1,8 @@
 """Offline tests for advisor/ventures.py (Refs #11)."""
 from __future__ import annotations
 
+from advisor import conftest  # noqa: F401  (keep first, see conftest.py)
+
 import json
 from pathlib import Path
 
@@ -211,6 +213,7 @@ def test_cli_ventures_json_and_override(tmp_path: Path, capsys):
     payload = json.loads(out_json.read_text(encoding="utf-8"))
     assert len(payload["ventures"]) == 1
     assert payload["ventures"][0]["item"] == "Copper Ore"
+    assert payload["meta"]["mode"] == "ventures"   # TOF-30: every --json result says what it is
     assert "Copper Ore" in capsys.readouterr().out
 
 

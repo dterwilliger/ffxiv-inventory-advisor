@@ -1,96 +1,97 @@
 # FFXIV Inventory Advisor
 
-The FFXIV inventory helper: the Dalamud plugin `InventoryAdvisor` (`plugin/`), which writes the game's state to `state.json`, and the read-only Python advisor (`advisor/`), which reads that file and says what to do with each item (`cleanup`, `plan`, `bagmess`, `coffers`). It never changes anything in the game.
+**Your bags are full. This tells you what to do with each item, and why.**
+
+It has two parts:
+
+1. **The plugin**, `Inventory Advisor`, installed from inside the game. It notes down what you own and what you have crafted.
+2. **The advisor**, a small program you run on your PC. It reads those notes and says what to sell, craft or keep.
+
+It only gives advice. It does not move, sell or throw away anything for you.
+
+Once you have run the advisor's `verdicts` command, hovering a crafting material or a piece of gear in game shows its advice:
+
+![A tooltip in the game inventory reading LIST: all 2 level-log recipes done, 300 gil](docs/images/hover-advice.png)
+
+In game, **Open** on Inventory Advisor in `/xlplugins` shows what the plugin has saved, how old your advice is, and which storage you still need to open.
+
+**Start here: [Install and first use](INSTALL.md).** You do not need to know how to program. You will type a few commands into a terminal window, and the guide shows each one.
+
+## What you can ask it
+
+Each line is one command. Type it in a terminal opened in this folder ([how](INSTALL.md#3-open-a-terminal-in-the-advisor-folder)).
+
+| I want to know... | Command |
+|---|---|
+| which crafting materials I can get rid of | `python advisor\advisor.py cleanup` |
+| the same, as a numbered to-do list | `python advisor\advisor.py plan` |
+| what to do with all this gear | `python advisor\advisor.py bagmess` |
+| which job to open a gear coffer on | `python advisor\advisor.py coffers` |
+| advice when I hover an item in game | `python advisor\advisor.py verdicts` |
+
+On Linux or macOS, type `python3 advisor/advisor.py ...` instead. [advisor/README.md](advisor/README.md) lists every command and option.
+
+## Safety and privacy
+
+- **Third-party tools are against Square Enix's rules for FFXIV.** That includes XIVLauncher, Dalamud and every Dalamud plugin, this one too. Use them at your own risk. This project is not affiliated with Square Enix.
+- **Read-only by default.** The plugin reads what you own and writes it to files on your PC. It does not press buttons, move items, sell anything or send chat.
+- **The plugin does not use the internet.** XIVLauncher and Dalamud do, to install and update it.
+- **The advisor downloads two things:** game item data from GitHub, and market prices from [Universalis](https://universalis.app/). Price requests carry item numbers and a world name, not your character's name. `--no-market` turns price lookups off.
+- **What the files hold:** your character's name and world, your items, retainers, gil and progress. Look before you share one.
+- **One optional feature can act in the game.** It is for people who write their own scripts, and it is off unless you type `/invadvisor triggers on`. While on, any program that can write to the plugin's folder can make your character use objects, run commands that start with `/` and log in. It refuses the game's chat commands, such as `/say`, `/tell` and `/party`. Leave it off if you are not sure. Type `/invadvisor triggers` to check.
+
+## How it decides
+
+- **Only the level-by-level crafting log counts.** A material is safe to let go when every recipe on your crafting log's level pages that needs it, directly or through other items, is done. Master, housing and dye recipes are not goals.
+- **Crafting beats selling.** If a material can only usefully become one thing and you can make it, the advice is to craft it.
+- **List rather than vendor.** Anything the market board takes is `LIST`, even if it sells for 1 gil. You may decide it is not worth a market slot.
+- **Empty market boards are priced high.** With at most one other seller, `market` suggests 50,000 gil (or more, when the wider region pays more).
+- **Gear is kept by default.** A piece stays if it is the best you own for any of your jobs, now or at a later level.
+- **A tie is not an upgrade.** A gearset is only said to need updating for a strictly higher item level.
+
+Every answer comes with its reason. The full rules are in [decisions/](decisions/).
+
+## Words you will see
+
+| Word | Meaning |
+|---|---|
+| `SAFE` | Nothing on your crafting log still needs it. |
+| `OPEN` | A recipe you have not made yet needs it. |
+| `UNKNOWN` | The advisor does not know which recipes you have made. |
+| `CRAFT` | Turn it into something first. |
+| `LIST` | Put it on the market board. |
+| `VENDOR` | Sell it to a shop NPC; the market board will not take it. |
+| `DISCARD` | Nobody buys it. |
+| `USE` | It teaches something you have not learned. Use it. |
+| `KEEP` | Keep this gear. |
+| `ARMOIRE`, `DRESSER`, `OUTFIT` | Store it in the armoire, the glamour dresser, or the dresser as part of an outfit. |
+| `EXPERT` | Hand it in to your Grand Company (expert delivery). |
+| `DESYNTH` | Desynthesise it. |
+| `ASK` | Nobody buys it. Say whether you want its look, or keep it. |
+| `RETRIEVE`, `STORED` | Take it out of the armoire or dresser; or leave it there. |
+| HQ | High quality. |
+| `world`, `dc`, `region` after a price | Where that price was seen: your world, your data center, or your region. |
+
+**Where an item is.** The `where` column can show a position, counting slots left to right, then top to bottom, in rows of five:
+
+| Code | Place |
+|---|---|
+| `Bag t2:18` | inventory tab 2, slot 18 |
+| `Saddle L5`, `Saddle R5` | saddlebag, left or right page, slot 5 |
+| `Saddle PL5`, `Saddle PR5` | premium saddlebag, left or right page, slot 5 |
+| `Kitaret t1R:9` | retainer Kitaret, tab 1, right-hand grid, slot 9 |
+
+Positions come from the order the game last saved, so they can lag behind right after you move things.
+
+## For AI agents and scripts
+
+Commands, exit codes, JSON output, `state.json` and `verdicts.json` are described in [advisor/SCRIPTING.md](advisor/SCRIPTING.md).
+
+## For developers
 
 - **License:** [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0`). Copyright (C) 2026 dterwilliger.
-- **Install & setup:** paste `https://github.com/dterwilliger/ffxiv-inventory-advisor/releases/latest/download/repo.json` into `/xlsettings` -> **Experimental** -> **Custom Plugin Repositories** to install, update (click **Update** in `/xlplugins`, or enable `/xlsettings` -> **Auto-Updates** -> **Auto-update all plugins**), and uninstall in `/xlplugins`; see [INSTALL.md](INSTALL.md) for full plugin and advisor setup.
-- **What does not belong here:** real game data (personal `state.json`, real character or retainer names, or personal storage layouts: test fixtures are synthetic); passwords, tokens, or other secret values; notes about external automation or personal machines.
-
-**History:** early issue numbers in code comments and docs (such as `(#33)`) come from earlier development history before this standalone repository was created; the design decisions carried forward are documented in [decisions/](decisions/). Until version 0.12.0.0 the plugin was called `CraftingLogDump` and its command was `/logdump`; see [how to upgrade](INSTALL.md#5-upgrade-from-craftinglogdump).
-
-## Start here
-
-See [INSTALL.md](INSTALL.md) to build and run the tool, [decisions/](decisions/) for how the plugin and advisor work and why, [advisor/README.md](advisor/README.md) for all advisor commands, and [plugin/README.md](plugin/README.md) for the plugin schema and options. Tests: `python -m pytest advisor tools` (offline, about 2 seconds).
-
-## Status
-
-**Status (2026-09-29):** in daily use. The plugin and the advisor's three commands (`cleanup`, `plan`, `bagmess`) have been used in live sessions on two characters; see `docs/roadmap.md` for what is next and `docs/feasibility-2026-09-17.md` for how we got here.
-
-First working piece: `advisor/` is a read-only script that says, per bag item, which recipes use it, whether they are all done, and what it is worth. `python advisor/advisor.py cleanup` prints the retainer cleanup list (SAFE ingredients grouped by container in the game's Sort order, with a CRAFT / LIST / VENDOR / DISCARD / USE action; food and potions only when a recipe uses them, gear never). Single-purpose materials you can process now come out as CRAFT, and the ones you cannot yet are listed at the end with the reason. `python advisor/advisor.py plan` turns that list into a numbered checklist for one session (sell, deposit, withdraw, craft) that checks bag space, keeping room for venture rewards. `python advisor/advisor.py bagmess` gives every piece of gear one action (Best, Armoire, Glamour, Materia, Expert delivery, Synthesis, Sell). `python advisor/advisor.py coffers` says which job to open each gear coffer on, checked against what every job already owns in all storage. See [advisor/README.md](advisor/README.md).
-
-## Scope
-
-This repo is a standalone tool: the Dalamud plugin (`plugin/`) that dumps game state, and the
-advisor (`advisor/`) that reads it. Anyone should be able to install and use it from this repo
-alone. Keep it that way:
-
-- **Belongs here:** the plugin, the advisor, their docs and tests, and generic hooks such as the
-  plugin's [automation triggers](plugin/README.md#automation-triggers-use-an-object-run-a-text-command-0300-opt-in-since-01100) (off by default),
-  which any script can use.
-- **Doesn't belong here:** anything about external automation or bots that drive the game, and notes about
-  personal machines, accounts, or installs. If a bug shows up while using external automation with
-  the plugin, the issue here describes only the plugin's behaviour, reproducible by hand.
-
-## The idea (written 2026-07-21)
-
-### The problem
-
-I play FFXIV and I have problems managing my inventory. My bags fill up with gear,
-materials, and drops, and for any given item I don't have a good way to decide what
-to do with it. Existing third-party tools each solve a slice of the problem:
-
-- Market board prices — tools already exist for this
-- "What recipes can I make from this item" — tools already exist for this
-
-But to my knowledge, nothing addresses the actual **bag mess** — especially for gear.
-Nothing looks at an item *in the context of who I am as a player* and tells me what
-to do with it.
-
-### The core idea
-
-A tool that reads my inventory and, for each item, gives **two or three concrete
-recommendations** for what to do with it:
-
-- Sell it to a vendor
-- Discard it
-- Put it on the market board
-- (Keep it, desynth it, turn it in, etc.)
-
-The recommendations are grounded in **player context, expressed as text**:
-
-- Who I am as a player and what my goals in the game are
-- My level(s)
-- What I have and haven't accomplished
-
-So the same item gets different advice for different players — a leveling piece of
-gear is "keep" for someone mid-leveling that job and "sell" for someone who's capped
-and geared.
-
-### The first feature that matters
-
-**Read my inventory while the game is open.**
-
-Everything else depends on this, and even this alone is a huge step forward. If the
-tool can see what's in my bags in (near) real time, the recommendation layer can come
-later.
-
-### Prior art / things to evaluate later
-
-There may well be existing tools that do part or all of this — that's fine, this repo
-exists to get the idea out of my head. Leads to check when this becomes active
-(unverified, from memory, not researched):
-
-- **Dalamud plugin ecosystem** (XIVLauncher) — plugins like Allagan Tools can read
-  and track inventory in-game
-- **FFXIV Teamcraft** — desktop app that can sync inventory; also covers recipes
-- **Universalis** — market board price data/API
-- **Garland Tools** — item/recipe database
-
-The gap to confirm: none of these (AFAIK) do goal-aware, per-item "here's what *you*
-should do with this" recommendations.
-
-### Non-goals (for now)
-
-- ~~Not building anything yet~~ (built: see Status above)
-- ~~Not deciding on architecture~~ (decided 2026-09-17: a Dalamud plugin that dumps game
-  state to a file, plus a read-only Python advisor that reads it)
+- **Docs:** [advisor/README.md](advisor/README.md) (commands), [plugin/README.md](plugin/README.md) (schema and options), [decisions/](decisions/) (how it works and why), [docs/roadmap.md](docs/roadmap.md), [docs/idea.md](docs/idea.md) (where the project started).
+- **Build and test:** see [INSTALL.md](INSTALL.md#for-developers-build-from-source-and-test).
+- **What does not belong here:** real game data (a personal `state.json`, real character or retainer names, or personal storage layouts; test data is made up), passwords, tokens or other secret values, and notes about external automation or personal machines.
+- **Scope:** this is a standalone tool. Anyone should be able to install and use it from this repository alone. The plugin's [automation triggers](plugin/README.md#automation-triggers-use-an-object-run-a-text-command-0300-opt-in-since-01100) are a generic hook any script can use; bots that drive the game do not belong here.
+- **History:** issue numbers in code comments and docs (such as `(#33)`) come from development before this repository was created. Until version 0.12.0.0 the plugin was called `CraftingLogDump`.

@@ -1,6 +1,8 @@
 """Offline tests for advisor/batch.py (Refs #12)."""
 from __future__ import annotations
 
+from advisor import conftest  # noqa: F401  (keep first, see conftest.py)
+
 import json
 from pathlib import Path
 
@@ -131,6 +133,7 @@ def test_batch_job_and_level_filters(tmp_path: Path, capsys):
     assert rc == 0
     payload = json.loads(out_json.read_text(encoding="utf-8"))
     assert payload["craftableCount"] == 1
+    assert payload["meta"]["mode"] == "batch"   # TOF-30
     assert payload["crafts"][0]["item"] == "Copper Knife"
     assert "Copper Knife" in capsys.readouterr().out
 

@@ -493,7 +493,7 @@ def format_ventures(result: dict, inv: adv.Inventory, retainer_source: str, top:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="advisor ventures",
+        prog=adv.command("ventures"),
         description="Rank 1-hour procurement ventures by how many new crafting-log recipes they unlock.",
     )
     p.add_argument("--state", type=Path, default=None,
@@ -540,8 +540,8 @@ def run_ventures(argv: list[str]) -> int:
 
     result = rank_ventures(inv, data, tasks, retainers, tier=args.tier, kind_filter=args.kind)
     if args.json:
-        args.json.parent.mkdir(parents=True, exist_ok=True)
-        args.json.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        meta = adv.result_meta("ventures", inv.written_at, adv.saddlebag_read(inv))
+        adv.write_json_file(args.json, {**result, "meta": meta}, indent=2)
     if not args.no_table:
         try:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]

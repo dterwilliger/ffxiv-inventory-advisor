@@ -14,11 +14,29 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_LAYOUT = Path.home() / ".config" / "ffxiv-advisor" / "layout.json"
+
+
+def appdata_dir() -> Path:
+    return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+
+
+def user_file(name: str) -> Path:
+    """Where one of the player's own files (layout, keep, glamour answers) lives. The choice is per
+    file, and an existing one under ~/.config is still read and written on Windows, so answers
+    saved there are never split across two folders."""
+    old = Path.home() / ".config" / "ffxiv-advisor" / name
+    if os.name != "nt":
+        return old
+    new = appdata_dir() / "ffxiv-advisor" / name
+    return old if old.exists() and not new.exists() else new
+
+
+DEFAULT_LAYOUT = user_file("layout.json")
 SEED_LAYOUT = Path(__file__).with_name("layout.json")
 
 BAG = "Bag"

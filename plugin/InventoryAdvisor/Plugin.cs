@@ -1,9 +1,11 @@
+using System.Globalization;
 using System.Numerics;
 using System.Text.Json;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.Command;
 using Dalamud.Game.Inventory;
+using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
@@ -86,7 +88,15 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly string storedPath;
     private readonly string configPath;
     private readonly VerdictOverlay verdictOverlay;
+    private readonly CommandTrigger commandTrigger;
     private PluginConfig config = new();
+    private readonly WindowSystem windows = new("InventoryAdvisor");
+    private readonly StatusWindow statusWindow;
+
+    /// <summary>The last state.json written, for the status window. Replaced whole, as the write is off-thread.</summary>
+    private volatile SavedSnapshot? lastSaved;
+
+    private sealed record SavedSnapshot(DateTime AtUtc, int Items, ulong ContentId);
 
     /// <summary>Every retainer whose inventory has been seen loaded, keyed by retainer id. Persisted to retainers.json.</summary>
     private readonly Dictionary<string, RetainerRecord> retainers = new();
@@ -152,6 +162,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         this.storedPath = Path.Combine(this.configDirectory, StoredFileName);
         this.configPath = Path.Combine(this.configDirectory, ConfigFileName);
         this.verdictOverlay = new VerdictOverlay(Path.Combine(this.configDirectory, VerdictsFileName), ConfigJsonOptions, this.log);
+        this.commandTrigger = new CommandTrigger(Path.Combine(this.configDirectory, "command.txt"), this.TextCommandNames, RunTextCommand);
 
         this.LoadConfig();
         this.LoadRetainers();
@@ -160,6 +171,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         this.commandManager.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
             HelpMessage = "Write state.json now and print what was written. "
+                        + "\"/invadvisor help\" lists the commands without writing. "
                         + "\"/invadvisor recommend\" asks the game's Recommended Gear for every class and job again. "
                         + "\"/invadvisor triggers on|off\" turns the automation trigger files on or off (off by default). "
                         + "\"/invadvisor verdicts on|off\" turns the hover verdict line on or off (on by default).",
@@ -171,8 +183,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ShowInHelp = false,
         });
 
+        this.statusWindow = new StatusWindow(this.ReadStatus, this.SetHoverVerdicts);
+        this.windows.AddWindow(this.statusWindow);
+
         this.framework.Update += this.OnFrameworkUpdate;
         this.pluginInterface.UiBuilder.Draw += this.OnDraw;
+        this.pluginInterface.UiBuilder.Draw += this.windows.Draw;
+        this.pluginInterface.UiBuilder.OpenMainUi += this.OpenStatusWindow;
+        this.pluginInterface.UiBuilder.OpenConfigUi += this.OpenStatusWindow;
 
         this.log.Information(
             "InventoryAdvisor loaded; writing {Path} every {Seconds}s while logged in (automation triggers: {Triggers})",
@@ -181,10 +199,104 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     public void Dispose()
     {
+        this.pluginInterface.UiBuilder.OpenConfigUi -= this.OpenStatusWindow;
+        this.pluginInterface.UiBuilder.OpenMainUi -= this.OpenStatusWindow;
+        this.pluginInterface.UiBuilder.Draw -= this.windows.Draw;
         this.pluginInterface.UiBuilder.Draw -= this.OnDraw;
+        this.windows.RemoveAllWindows();
         this.framework.Update -= this.OnFrameworkUpdate;
         this.commandManager.RemoveHandler(CommandName);
         this.commandManager.RemoveHandler(OldCommandName);
+    }
+
+    private void OpenStatusWindow() => this.statusWindow.IsOpen = true;
+
+    private PluginStatus ReadStatus()
+    {
+        var loggedIn = this.clientState.IsLoggedIn && this.objectTable.LocalPlayer != null;
+        // The window reports the advice file even while the hover line is off or nobody is logged in.
+        this.verdictOverlay.Poll(DateTime.UtcNow);
+
+        var contentId = loggedIn ? this.playerState.ContentId : 0;
+        var saved = this.lastSaved is { } last && last.ContentId == contentId ? last : null;
+        this.stored.TryGetValue(contentId.ToString(), out var storage);
+
+        var roster = loggedIn ? this.ReadRetainerRoster() : null;
+
+        return new PluginStatus(
+            loggedIn,
+            saved?.AtUtc,
+            saved?.Items ?? 0,
+            this.verdictOverlay.State,
+            this.verdictOverlay.Count,
+            this.verdictOverlay.WrittenAtUtc,
+            this.verdictOverlay.IsForAnotherCharacter(contentId),
+            this.saddlebagRead.Observe(windowOpen: false, hasItems: false),
+            roster,
+            this.retainers.Values.Select(r => r.Name).ToList(),
+            SeenAt(storage?.Armoire is { Complete: true } armoire ? armoire : null),
+            SeenAt(storage?.GlamourDresser),
+            this.config.ShowHoverVerdicts,
+            this.config.EnableAutomationTriggers);
+    }
+
+    private bool retainerRosterErrorLogged;
+
+    /// <summary>This character's retainers as the game lists them, or null until it has loaded the list.</summary>
+    private RetainerRoster? ReadRetainerRoster()
+    {
+        try
+        {
+            var manager = RetainerManager.Instance();
+            if (manager == null || !manager->IsReady)
+                return null;
+
+            var count = manager->GetRetainerCount();
+            var toOpen = new List<string>();
+            var unlisted = false;
+            for (uint i = 0; i < count; i++)
+            {
+                var retainer = manager->GetRetainerBySortedIndex(i);
+                if (retainer == null || retainer->RetainerId == 0)
+                    unlisted = true;
+                else if (!this.retainers.ContainsKey(retainer->RetainerId.ToString()))
+                    toOpen.Add(retainer->NameString);
+            }
+
+            return new RetainerRoster(count, toOpen, unlisted);
+        }
+        catch (Exception ex)
+        {
+            // Draw asks every frame.
+            if (!this.retainerRosterErrorLogged)
+            {
+                this.retainerRosterErrorLogged = true;
+                this.log.Warning(ex, "Could not read the retainer list for the status window");
+            }
+
+            return null;
+        }
+    }
+
+    private static DateTime? SeenAt(StoredRecord? record) =>
+        DateTimeOffset.TryParse(record?.SeenAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var seen)
+            ? seen.UtcDateTime
+            : null;
+
+    private void PrintHelp()
+    {
+        foreach (var line in new[]
+        {
+            "/invadvisor: save your items to state.json now.",
+            "/invadvisor help: this list.",
+            "/invadvisor recommend: ask the game's Recommended Gear for every job again.",
+            "/invadvisor verdicts on|off: advice when you hover an item.",
+            "/invadvisor triggers on|off: trigger files for scripts, off by default.",
+            "Status window: /xlplugins, Inventory Advisor, Open.",
+        })
+        {
+            this.chatGui.Print(line, ChatTag);
+        }
     }
 
     private bool hoverAnchorErrorLogged;
@@ -197,7 +309,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return;
 
         var hoveredItem = this.gameGui.HoveredItem;
-        if (hoveredItem == 0)
+        if (hoveredItem == 0 || this.verdictOverlay.IsForAnotherCharacter(this.playerState.ContentId))
         {
             this.verdictOverlay.Draw(0);
             return;
@@ -609,8 +721,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // the players standing on it, so the caller drops a file into the config folder instead; the
     // plugin acts and deletes it.
     //   interact.txt  an object name ("Summoning Bell"): interact with the nearest one, as if clicked
-    //   command.txt   one text command starting with "/" ("/saddlebag"): run it as if typed
-    // Plain chat lines are refused, so nothing can be said to other players this way.
+    //   command.txt   one text command starting with "/" ("/saddlebag"): run it as if typed; chat is refused (CommandTrigger)
     private DateTime lastAutomationPollUtc = DateTime.MinValue;
 
     private unsafe void PollAutomationTriggers(DateTime now)
@@ -649,29 +760,32 @@ public sealed unsafe class Plugin : IDalamudPlugin
             }
         }
 
-        var commandPath = Path.Combine(this.configDirectory, "command.txt");
-        if (File.Exists(commandPath))
+        try
         {
-            try
-            {
-                var line = File.ReadAllText(commandPath).Trim();
-                File.Delete(commandPath);
-                if (!line.StartsWith('/'))
-                {
-                    this.log.Warning("command.txt refused, not a text command: {Line}", line);
-                    return;
-                }
-
-                var text = FFXIVClientStructs.FFXIV.Client.System.String.Utf8String.FromString(line);
-                FFXIVClientStructs.FFXIV.Client.UI.UIModule.Instance()->ProcessChatBoxEntry(text);
-                text->Dtor(true);
+            var result = this.commandTrigger.Poll();
+            if (result?.Refused is { } reason)
+                this.log.Warning("command.txt refused, {Reason}", reason);
+            else if (result?.Ran is { } line)
                 this.log.Information("Ran text command {Line}", line);
-            }
-            catch (Exception ex)
-            {
-                this.log.Error(ex, "command trigger failed");
-            }
         }
+        catch (Exception ex)
+        {
+            this.log.Error(ex, "command trigger failed");
+        }
+    }
+
+    /// <summary>The names of each of the game's text commands, in the client's language.</summary>
+    private IEnumerable<string[]> TextCommandNames() =>
+        this.dataManager.GetExcelSheet<TextCommand>().Select(row => new[]
+        {
+            row.Command.ExtractText(), row.ShortCommand.ExtractText(), row.Alias.ExtractText(), row.ShortAlias.ExtractText(),
+        });
+
+    private static void RunTextCommand(string line)
+    {
+        var text = FFXIVClientStructs.FFXIV.Client.System.String.Utf8String.FromString(line);
+        FFXIVClientStructs.FFXIV.Client.UI.UIModule.Instance()->ProcessChatBoxEntry(text);
+        text->Dtor(true);
     }
 
     private void LoadConfig()
@@ -786,7 +900,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return;
         }
 
-        this.log.Information("Hover verdicts turned {State} with /invadvisor verdicts", on ? "on" : "off");
+        this.log.Information("Hover verdicts turned {State}", on ? "on" : "off");
         this.chatGui.Print(on
             ? "Hover verdicts are on: hovering an item with a verdict in verdicts.json shows one line beside the cursor."
             : "Hover verdicts are off.", ChatTag);
@@ -796,6 +910,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         var trimmed = arguments.Trim();
         var words = trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length > 0 && words[0].Equals("help", StringComparison.OrdinalIgnoreCase))
+        {
+            this.PrintHelp();
+            return;
+        }
         if (words.Length > 0 && words[0].Equals("verdicts", StringComparison.OrdinalIgnoreCase))
         {
             var arg = words.Length > 1 ? words[1] : string.Empty;
@@ -1016,6 +1135,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var storedChanged = this.MergeStorage(state);
         state.UnlockItems = this.Collect(state, "unlockItems", () => this.ReadUnlockItems(state));
         var storedCopy = storedChanged ? new Dictionary<string, StoredState>(this.stored) : null;
+        var saved = new SavedSnapshot(DateTime.UtcNow, state.Inventory.Count, state.Character.ContentId);
         var summary = $"{state.Inventory.Count} items, {state.CompletedRecipes.Count} recipes, " +
                       $"{state.GatheredItems.Count} gathered, {state.CaughtFish.Count} fish, " +
                       $"{state.UnlockedMounts.Count} mounts, {state.UnlockedMinions.Count} minions, " +
@@ -1029,6 +1149,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             try
             {
                 WriteAtomic(this.statePath, JsonSerializer.Serialize(state, JsonOptions));
+                this.lastSaved = saved;
                 if (retainersChanged)
                     WriteAtomic(this.retainersPath, JsonSerializer.Serialize(state.Retainers, JsonOptions));
                 if (storedCopy != null)

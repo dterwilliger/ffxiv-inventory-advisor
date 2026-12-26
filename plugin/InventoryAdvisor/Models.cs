@@ -233,7 +233,10 @@ public sealed class VerdictsFile
 {
     public int Version { get; set; } = 1;
     public string WrittenAt { get; set; } = string.Empty;
-    public Dictionary<string, VerdictEntry> Verdicts { get; set; } = new();
+    /// <summary>Null when the file has no verdicts map, which is not an advice file.</summary>
+    public Dictionary<string, VerdictEntry>? Verdicts { get; set; }
+    /// <summary>Content id of the character the advice is for; absent in files from older advisors.</summary>
+    public string? CharacterContentId { get; set; }
 }
 
 public sealed class VerdictEntry

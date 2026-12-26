@@ -65,6 +65,7 @@ internal sealed class VerdictOverlay
 
     private Dictionary<string, VerdictEntry> verdicts = new();
     private DateTime? writtenAtUtc;
+    private string? characterContentId;
 
     private ulong lastHoveredItem;
     private Vector2 lastMousePos;
@@ -78,6 +79,22 @@ internal sealed class VerdictOverlay
         this.jsonOptions = jsonOptions;
         this.log = log;
     }
+
+    public AdviceState State => this.fileState switch
+    {
+        FileState.Loaded => AdviceState.Loaded,
+        FileState.Broken => AdviceState.Broken,
+        _ => AdviceState.Missing,
+    };
+
+    public int Count => this.verdicts.Count;
+
+    public DateTime? WrittenAtUtc => this.writtenAtUtc;
+
+    /// <summary>Item id and HQ alone match another character's gear too, so a named mismatch is never shown.</summary>
+    public bool IsForAnotherCharacter(ulong contentId) =>
+        contentId != 0 && !string.IsNullOrEmpty(this.characterContentId)
+        && this.characterContentId != contentId.ToString(CultureInfo.InvariantCulture);
 
     public void Poll(DateTime nowUtc)
     {
@@ -124,10 +141,11 @@ internal sealed class VerdictOverlay
         {
             var json = File.ReadAllText(this.verdictsPath);
             var parsed = JsonSerializer.Deserialize<VerdictsFile>(json, this.jsonOptions);
-            if (parsed?.Verdicts == null)
-                throw new InvalidDataException("verdicts object missing");
+            if (parsed?.Verdicts == null || parsed.Verdicts.Values.Any(v => v == null))
+                throw new InvalidDataException("verdicts object missing or holding a null entry");
 
             this.verdicts = parsed.Verdicts;
+            this.characterContentId = parsed.CharacterContentId;
             this.writtenAtUtc = DateTimeOffset.TryParse(
                 parsed.WrittenAt,
                 CultureInfo.InvariantCulture,
@@ -331,7 +349,7 @@ internal sealed class VerdictOverlay
         return rect;
     }
 
-    private static string? FormatAge(DateTime? writtenAtUtc, DateTime nowUtc)
+    internal static string? FormatAge(DateTime? writtenAtUtc, DateTime nowUtc)
     {
         if (writtenAtUtc is null)
             return null;

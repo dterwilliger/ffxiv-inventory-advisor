@@ -9,7 +9,7 @@ first. Read-only, like the rest of the advisor: it never touches the game.
 Inputs: the InventoryAdvisor state.json (gear with spiritbond and materia, job levels,
 gearsets) and the datamining sheets Item, Cabinet, ClassJobCategory, EquipSlotCategory and
 GCSupplyDutyReward. Glamour answers live in a small JSON file the player edits through
-`advisor bagmess glamour yes|no <item>`. Gear the player keeps (`advisor bagmess keep <item>`,
+`bagmess glamour yes|no <item>`. Gear the player keeps (`bagmess keep <item>`,
 #9) shares cleanup's keep file.
 """
 from __future__ import annotations
@@ -54,8 +54,8 @@ RELIC_RARITY = 4            # purple: every relic weapon line and relic tool, th
 RELIC_WHY = "relic (purple name): never thrown away; the glamour dresser can hold it to free the slot"
 DESYNTH_LEVEL = 30          # the item's repair class must be level 30 (AutoRetainer's TaskDesynthItems, 2026-10-01)
 EXPERT_MIN_RANK = 6         # the Expert Delivery tab appears at Grand Company rank 6 (AutoRetainer's GCContinuation)
-DEFAULT_ANSWERS = Path.home() / ".config" / "ffxiv-advisor" / "glamour.json"
-KEPT_WHY = "you keep it (advisor bagmess keep)"   # #9: quest and keepsake pieces, never asked about again
+DEFAULT_ANSWERS = adv.user_file("glamour.json")
+KEPT_WHY = "you keep it (bagmess keep)"   # #9: quest and keepsake pieces, never asked about again
 # #42: without a complete armoire read, a piece the armoire takes may already have a copy there.
 ARMOIRE_NOT_READ = "armoire not read: use the armoire at an inn once, then run bagmess again"
 
@@ -88,15 +88,15 @@ ACTION_ORDER = [RETRIEVE, KEEP, ARMOIRE, DRESSER, OUTFIT, EXPERT, DESYNTH, "LIST
 
 LEGEND = """BAG MESS, the order every piece is checked in (Banesworth, Late to the Party Finder):
   B  KEEP     Best: the game's own Recommended Gear pick for one of your jobs at its current level
-              (gear the game cannot see, in bags, retainers or storage, counts when it ranks higher), or
+              (gear the game cannot see, in bags, retainers or storage, counts when it ranks higher),
               or one it will be the best piece for at any later level, up to 100. Jobs you have not unlocked
               count from the level they start at, since each arrives with its own gear. Ties are all kept.
               Gear several jobs share counts for each. {lookahead}
               Relics (purple names: every expansion's relic weapons and tools, the Eternity Ring) are always kept.
   R  KEEP     an unfinished crafting-log recipe needs it (a Blunt weapon for its Vintage recipe, say).
-  K  KEEP     you keep it (advisor bagmess keep <item>): named once on the "kept" line at the end.
+  K  KEEP     you keep it (bagmess keep "ITEM NAME"): named once on the "kept" line at the end.
   A  ARMOIRE  the armoire takes it: it leaves your bags and comes back any time.
-  G  DRESSER  you said you want its look (advisor bagmess glamour yes <item>): glamour dresser.
+  G  DRESSER  you said you want its look (bagmess glamour yes "ITEM NAME"): glamour dresser.
   M  (side)   convert gear at 100% spiritbond into materia; retrieve melded materia before a piece leaves.
   E  EXPERT   hand it to your Grand Company's expert delivery for seals. Only gear it accepts: a green, blue or
               pink name and a vendor sell price, at Grand Company rank 6 or higher.
@@ -104,14 +104,17 @@ LEGEND = """BAG MESS, the order every piece is checked in (Banesworth, Late to t
   S  SELL     LIST it whenever the market board takes it, whatever the price; VENDOR only when it cannot
               be listed; DISCARD it when nobody will take it.
      ASK      nobody would take it, so it would be discarded: tell the tool whether you want the look first,
-              or keep it (advisor bagmess keep <item>). Also (A) a piece the armoire takes while the plugin has no
+              or keep it (bagmess keep "ITEM NAME"). Also (A) a piece the armoire takes while the plugin has no
               complete armoire read ("armoire not read"): it may already be there, so it can't be stored or let go.
      OUTFIT   (G) part of an outfit glamour: register it in the glamour dresser with the rest of the outfit
-              (pieces can be added one at a time since 7.4). `glamour no <item or outfit>` lets it go on down.
+              (pieces can be added one at a time since 7.4). glamour no "NAME" lets it go on down.
               A piece whose slot in the registered outfit is already filled goes on down too.
      RETRIEVE a piece in the armoire or glamour dresser is the best piece a job has at its current level:
               take it back out. Stored pieces that are only best later stay where they are.
-Anything that is not KEEP frees a slot. `advisor bagmess --explain <item>` shows every step for one item."""
+Anything that is not KEEP frees a slot. To see every step for one item:
+  {command} --explain "ITEM NAME"
+To answer or keep:  {command} glamour yes|no "ITEM NAME"   {command} keep "ITEM NAME"
+"""
 
 
 # --------------------------------------------------------------------------
@@ -229,11 +232,12 @@ class GearData:
         return self.primary_stat.get(job, 0) in g.stats or bool(g.stats & SCALING_MAIN_STATS)
 
 
-def ensure_gear_sheets(cache_dir: Path, refresh: bool = False) -> Path:
-    csv_dir = adv.ensure_sheets(cache_dir, refresh=refresh)
+def ensure_gear_sheets(cache_dir: Path, refresh: bool = False, base_ready: bool = False) -> Path:
+    """base_ready: the caller has already run ensure_sheets, so those are not downloaded again."""
+    csv_dir = cache_dir / "csv" if base_ready else adv.ensure_sheets(cache_dir, refresh=refresh)
     for name in GEAR_SHEETS:
         path = csv_dir / f"{name}.csv"
-        if refresh or not path.exists() or path.stat().st_size == 0:
+        if (refresh and name not in adv.SHEETS) or not path.exists() or path.stat().st_size == 0:
             adv.log(f"downloading {name}.csv ...")
             path.write_text(adv.fetch_sheet_text(name), encoding="utf-8")
     return csv_dir
@@ -700,7 +704,7 @@ def decide(pieces: list[Piece], data: GearData, job_levels: dict[str, int], gear
     progress is the plugin's 0.7.0.0 section (Grand Company rank, desynthesis quest). None means an
     older dump: both are assumed done and the trace says so.
 
-    kept holds the item ids the player keeps (`advisor bagmess keep`, #9): every carried copy is
+    kept holds the item ids the player keeps (`bagmess keep`, #9): every carried copy is
     KEEP at step K, after Best and Recipe, so it is never an action or ASK again.
 
     armoire_read False means the dump has no complete armoire read (#42): a piece the armoire takes is
@@ -826,7 +830,7 @@ def decide(pieces: list[Piece], data: GearData, job_levels: dict[str, int], gear
             elif p.item_id in answers.get("no", set()):
                 v.trace.append(("G", False, "you said no to its look"))
             elif g.glamour_ok:
-                v.trace.append(("G", False, "not asked yet; `advisor bagmess glamour yes <item>` makes it DRESSER"))
+                v.trace.append(("G", False, 'not asked yet; bagmess glamour yes "ITEM NAME" makes it DRESSER'))
             else:
                 v.trace.append(("G", False, "cannot be used as glamour"))
         # M
@@ -1035,8 +1039,8 @@ def match_items(data: GearData, query: str, held: set[int] | None = None) -> lis
 COLUMNS = [("item", 36), ("ilvl", 4), ("lvl", 3), ("where", 16), ("action", 7), ("why", 60)]
 
 
-def _row(v: Verdict, data: GearData) -> list[str]:
-    g = data.gear[v.piece.item_id]
+def why_text(v: Verdict) -> str:
+    """The reason with what has to happen first: materia steps and gearsets still using the piece."""
     why = v.why
     if v.side and v.action != KEEP:
         why += "; " + "; ".join(v.side)
@@ -1044,7 +1048,13 @@ def _row(v: Verdict, data: GearData) -> list[str]:
         why += "; " + "; ".join(s for s in v.side if s.startswith("convert"))
     if v.gearsets and v.action != KEEP:
         why += "; in gearset " + ", ".join(v.gearsets) + " (update it first)"
-    return [g.name + (" HQ" if v.piece.hq else ""), str(g.ilvl), str(g.equip_level), v.piece.where, v.action, why]
+    return why
+
+
+def _row(v: Verdict, data: GearData) -> list[str]:
+    g = data.gear[v.piece.item_id]
+    return [g.name + (" HQ" if v.piece.hq else ""), str(g.ilvl), str(g.equip_level), v.piece.where, v.action,
+            why_text(v)]
 
 
 def format_rows(rows: list[list[str]]) -> str:
@@ -1083,7 +1093,7 @@ def format_report(verdicts: list[Verdict], updates: list[str], data: GearData, h
     out = list(header)
     if legend:
         note = "" if lookahead.startswith("best looks at every level") else f"This run: {lookahead}."
-        out += ["", LEGEND.format(lookahead=note).rstrip()]
+        out += ["", LEGEND.format(lookahead=note, command=adv.command("bagmess")).rstrip()]
     listed = [v for v in verdicts if not v.piece.equipped]
     groups: dict[str, list[Verdict]] = defaultdict(list)
     for v in sorted(listed, key=lambda v: (group_order(v, retainers), -data.gear[v.piece.item_id].ilvl,
@@ -1131,11 +1141,11 @@ def format_report(verdicts: list[Verdict], updates: list[str], data: GearData, h
         names: dict[str, int] = defaultdict(int)
         for v in mine:
             names[data.gear[v.piece.item_id].name + (" HQ" if v.piece.hq else "")] += 1
-        out.append("kept (advisor bagmess keep): "
-                   + ", ".join(n + (f" x{c}" if c > 1 else "") for n, c in sorted(names.items())))
+        out.append("kept: " + ", ".join(n + (f" x{c}" if c > 1 else "") for n, c in sorted(names.items())))
+        out.append(f'stop keeping one: {adv.command("bagmess unkeep")} "ITEM NAME"')
     if ask:
         out.append(f"glamour: {len(ask)} of the pieces moving out could go in the glamour dresser instead; "
-                   "mark the ones you want with `advisor bagmess glamour yes <item>`")
+                   f'mark the ones you want with: {adv.command("bagmess glamour yes")} "ITEM NAME"')
     return "\n".join(out)
 
 
@@ -1156,26 +1166,69 @@ def format_explain(verdicts: list[Verdict], data: GearData, ids: set[int]) -> st
 
 
 # --------------------------------------------------------------------------
+# Hover lines for verdicts.json
+# --------------------------------------------------------------------------
+
+# The game's hover reports only item id and HQ, so copies of one item share a line. It leads with the
+# action that loses the least, so a kept copy is never presented as one to destroy.
+HOVER_ORDER = [KEEP, RETRIEVE, STORED, ARMOIRE, DRESSER, OUTFIT, ASK, EXPERT, DESYNTH, "LIST", "VENDOR", "DISCARD"]
+DISPOSALS = {EXPERT, DESYNTH, "LIST", "VENDOR", "DISCARD"}
+
+
+def hover_entries(verdicts: list[Verdict], data: GearData, market: dict[int, dict | None] | None,
+                  unchecked: list[str] = []) -> dict[str, dict]:
+    """verdicts.json entries for gear, keyed like cleanup's. unchecked names the keep checks that could not run:
+    any advice to dispose of a piece then becomes ASK."""
+    copies: dict[str, list[Verdict]] = defaultdict(list)
+    for v in verdicts:
+        if not v.piece.unverified:   # an outfit slot nobody saw filled is no copy the player has
+            copies[adv.verdict_key(v.piece.item_id, v.piece.hq)].append(v)
+    out = {}
+    for key, vs in copies.items():
+        vs.sort(key=lambda v: HOVER_ORDER.index(v.action))
+        lines: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for v in vs:
+            lines[(v.action, why_text(v))].append(v.piece.where)
+        if len(lines) == 1:
+            action, why = next(iter(lines))
+            summary = f"{action}: {why}"
+        else:
+            summary = f"{len(vs)} copies differ. " + " | ".join(
+                f"{action} {len(places)} ({', '.join(dict.fromkeys(places))}): {why}"
+                for (action, why), places in lines.items())
+        action = vs[0].action
+        if unchecked and any(v.action in DISPOSALS for v in vs):
+            summary = f"NOT CHECKED ({', '.join(unchecked)}), do not get rid of it yet. {summary}"
+            action = ASK if action in DISPOSALS else action
+        first = vs[0].piece
+        price = adv.summarise_market((market or {}).get(first.item_id), first.hq)[0]
+        out[key] = {"itemId": first.item_id, "hq": first.hq, "name": data.gear[first.item_id].name,
+                    "action": action, "summary": summary, "marketMin": price}
+    return out
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
+    cmd = adv.command("bagmess")
     p = argparse.ArgumentParser(
-        prog="advisor bagmess",
+        prog=cmd,
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        description="""BAG MESS for gear: one action per piece in the armoury chest, bags, saddlebag, retainers,
+        description=f"""BAG MESS for gear: one action per piece in the armoury chest, bags, saddlebag, retainers,
 armoire and glamour dresser. Each piece goes down the list and the first step that applies wins:
 Best (KEEP), Recipe (KEEP), Armoire, Glamour (DRESSER, OUTFIT), Materia (side step), Expert
 delivery, Synthesis (DESYNTH), Sell (LIST, VENDOR, DISCARD, or ASK when only the look is left).
 Stored pieces are RETRIEVE or STORED. The printed legend explains each step; --no-legend hides it.
 
-  advisor bagmess glamour yes <item or outfit>   you want its look: DRESSER
-  advisor bagmess glamour no <item or outfit>    you don't: it goes on down the list
-  advisor bagmess glamour forget <item>          clear the answer
-  advisor bagmess glamour list                   your answers
-  advisor bagmess keep <item>                    keep it: never an action or ASK again
-  advisor bagmess unkeep <item>                  stop keeping it
-  advisor bagmess keep --list                    what you keep""")
+  {cmd} glamour yes "NAME"     you want its (or the outfit's) look: DRESSER
+  {cmd} glamour no "NAME"      you don't: it goes on down the list
+  {cmd} glamour forget "NAME"  clear the answer
+  {cmd} glamour list           your answers
+  {cmd} keep "NAME"            keep it: never an action or ASK again
+  {cmd} unkeep "NAME"          stop keeping it (also: keep forget "NAME")
+  {cmd} keep list              what you keep (also: keep --list)""")
     p.add_argument("--state", type=Path, default=None, help="InventoryAdvisor state.json (default: the plugin's)")
     p.add_argument("--cache-dir", type=Path, default=adv.DEFAULT_CACHE_DIR,
                    help=f"where sheets and market responses are cached (default: {adv.DEFAULT_CACHE_DIR})")
@@ -1190,16 +1243,17 @@ Stored pieces are RETRIEVE or STORED. The printed legend explains each step; --n
                    help="ignore jobs you have not unlocked yet")
     p.add_argument("--answers", type=Path, default=DEFAULT_ANSWERS, help=f"glamour answers file (default {DEFAULT_ANSWERS})")
     p.add_argument("--keep-file", type=Path, default=adv.DEFAULT_KEEP,
-                   help=f"items you keep, set with `advisor bagmess keep <item>` (default {adv.DEFAULT_KEEP})")
+                   help=f"items you keep, set with the bagmess keep command (default {adv.DEFAULT_KEEP})")
     p.add_argument("--show-keep", action="store_true", help="also list the pieces kept as best")
     p.add_argument("--no-legend", action="store_true", help="leave out the BAG MESS legend")
     p.add_argument("--explain", default=None, metavar="ITEM", help="every step for one item (name, part of a name, or id)")
     p.add_argument("--json", type=Path, default=None, help="also write the verdicts as JSON")
+    p.add_argument("--no-table", action="store_true", help="do not print to stdout")
     return p
 
 
 def run_glamour(argv: list[str]) -> int:
-    p = argparse.ArgumentParser(prog="advisor bagmess glamour",
+    p = argparse.ArgumentParser(prog=adv.command("bagmess glamour"),
                                 description="Record whether you want a piece's look (DRESSER) or not. An outfit "
                                             "name answers for every piece of that outfit.")
     p.add_argument("answer", choices=["yes", "no", "forget", "list"],
@@ -1249,14 +1303,15 @@ def run_glamour(argv: list[str]) -> int:
 
 
 def run_keep(argv: list[str], forget: bool = False) -> int:
-    """advisor bagmess keep <item> | keep --list | unkeep <item> (#9). Kept gear is stored by item
-    id in cleanup's keep file, so one file holds everything the player keeps."""
-    prog = "advisor bagmess " + ("unkeep" if forget else "keep")
+    """bagmess keep <item> | keep forget <item> | unkeep <item> | keep list (#9). Kept gear is stored
+    by item id in cleanup's keep file, so one file holds everything the player keeps."""
+    prog = adv.command("bagmess " + ("unkeep" if forget else "keep"))
     p = argparse.ArgumentParser(prog=prog,
                                 description="Stop keeping a piece of gear." if forget else
                                 "Keep a piece of gear (a quest or keepsake piece): it is never an action or ASK "
-                                "again and is named once on the kept line. `advisor bagmess unkeep <item>` undoes it.")
-    p.add_argument("item", nargs="*", help="item name, part of a name, or id")
+                                "again and is named once on the kept line. bagmess unkeep undoes it.")
+    p.add_argument("item", nargs="*", help="item name, part of a name, or id" +
+                   ("" if forget else "; or 'list'; or 'forget <item>'"))
     if not forget:
         p.add_argument("--list", action="store_true", help="show the gear you keep")
     p.add_argument("--keep-file", type=Path, default=adv.DEFAULT_KEEP,
@@ -1266,18 +1321,21 @@ def run_keep(argv: list[str], forget: bool = False) -> int:
     args = p.parse_args(argv)
     data = load_gear(ensure_gear_sheets(args.cache_dir))
     ids = adv.load_keep(args.keep_file)
-    if getattr(args, "list", False):
+    words = list(args.item)
+    if words[:1] == ["forget"]:
+        forget, words = True, words[1:]
+    if getattr(args, "list", False) or words == ["list"]:
         names = sorted(data.gear[i].name for i in ids if i in data.gear)
         print("kept gear: " + (", ".join(names) if names else "none"))
         return 0
-    query = " ".join(args.item)
+    query = " ".join(words)
     if not query:
         adv.log("name an item")
         return 2
     found = match_items(data, query, ids if forget else None)
     if len(found) != 1:
         adv.log(f"{len(found)} gear items match {query!r}" + (": " + ", ".join(g.name for g in found[:10]) if found else "")
-                + ("" if found else "; for materials, food and potions use `advisor cleanup keep`"))
+                + ("" if found else f'; for materials, food and potions use: {adv.command("cleanup keep")} "ITEM NAME"'))
         return 1
     iid = found[0].id
     if forget:
@@ -1340,18 +1398,63 @@ def header_lines(state: dict, levels: dict[str, int], lookahead: str, scope: str
     return lines
 
 
-def recipe_needs_for(state: dict, pieces: list[Piece], cache_dir: Path, refresh: bool = False) -> dict[int, str] | None:
+def recipe_needs_for(state: dict, pieces: list[Piece], cache_dir: Path, refresh: bool = False,
+                     sdata: adv.StaticData | None = None) -> dict[int, str] | None:
     """Item id -> the first unfinished level-log recipe that needs it, directly or downstream, for
     every carried piece a recipe uses (#41). The same OPEN check cleanup makes, through
     advisor.analyse. None when the dump has no completion data."""
     completed = state.get("completedRecipes")
     if completed is None:
         return None
-    sdata = adv.load_static(adv.ensure_sheets(cache_dir, refresh=refresh))
+    sdata = sdata or adv.load_static(adv.ensure_sheets(cache_dir, refresh=refresh))
     ids = sorted({p.item_id for p in pieces if not p.stored and sdata.uses.get(p.item_id)})
     probe = [adv.Stack(item_id=i, hq=False, quantity=1, locations=[]) for i in ids]
     rows = adv.analyse(probe, sdata, {int(r) for r in completed}, None, None)
     return {r["itemId"]: r["openExamples"][0] for r in rows if r["verdict"] == "OPEN" and r["openExamples"]}
+
+
+def job_levels_of(state: dict) -> dict[str, int]:
+    return {str(k): adv._to_int(str(v)) for k, v in (state.get("jobLevels") or {}).items()}
+
+
+def evaluate(state: dict, *, cache_dir: Path, answers: Path, keep_file: Path | None, refresh: bool = False,
+             no_market: bool = False, world: str | None = None, window: int | None = None,
+             role_lookahead: bool = False, include_locked: bool = True, sdata: adv.StaticData | None = None
+             ) -> tuple[GearData, list[Verdict], list[str], str | None, dict[int, dict | None] | None, list[str]]:
+    """A verdict for every gear piece in the dump, with prices: (sheets, verdicts, gearset updates,
+    market scope, market entries, keep checks that could not run). sdata is the recipe sheets when the
+    caller has already loaded them."""
+    data = load_gear(ensure_gear_sheets(cache_dir, refresh=refresh, base_ready=sdata is not None))
+    pieces = pieces_from_state(state, data)
+    try:
+        needs = recipe_needs_for(state, pieces, cache_dir, refresh, sdata)
+    except Exception as e:  # step R is skipped, and the export marks disposal advice unchecked
+        adv.log(f"recipe check skipped ({e})")
+        needs = None
+    verdicts, updates = decide(pieces, data, job_levels_of(state), state.get("gearsets") or [],
+                               load_answers(answers), window=window,
+                               role_lookahead=role_lookahead, include_locked=include_locked,
+                               recommended=state.get("recommended"), recipe_needs=needs,
+                               progress=None if "progress" in (state.get("errors") or []) else state.get("progress"),
+                               kept=adv.load_keep(keep_file), armoire_read=armoire_complete(state))
+    scope = None
+    market = None
+    marketable = None
+    if not no_market:
+        scope = world or (state.get("character") or {}).get("world") or adv.DEFAULT_SCOPE
+        ids = {v.piece.item_id for v in verdicts if v.action in ("", DESYNTH) and not data.gear[v.piece.item_id].untradable}
+        try:
+            marketable = adv.get_marketable(cache_dir)
+            market = adv.get_market(cache_dir, scope, [i for i in ids if i in marketable])
+        except Exception as e:  # network trouble should not kill the verdicts
+            adv.log(f"market lookup failed ({e}); continuing without prices")
+    apply_sell(verdicts, data, market, marketable)
+    errors = state.get("errors") or []
+    unchecked = [label for label, failed in (
+        ("crafting recipes", needs is None),
+        ("job levels", "jobLevels" in errors or not state.get("jobLevels")),
+        ("gear sets", "gearsets" in errors)) if failed]
+    return data, verdicts, updates, scope, market, unchecked
 
 
 def run_bagmess(argv: list[str]) -> int:
@@ -1366,39 +1469,27 @@ def run_bagmess(argv: list[str]) -> int:
         return 2
     with open(state_path, encoding="utf-8") as f:
         state = json.load(f)
-    data = load_gear(ensure_gear_sheets(args.cache_dir, refresh=args.refresh_static))
-    pieces = pieces_from_state(state, data)
-    job_levels = {str(k): adv._to_int(str(v)) for k, v in (state.get("jobLevels") or {}).items()}
-    try:
-        needs = recipe_needs_for(state, pieces, args.cache_dir, args.refresh_static)
-    except Exception as e:  # the recipe sheets are a second download; a failure only skips step R
-        adv.log(f"recipe check skipped ({e})")
-        needs = None
-    verdicts, updates = decide(pieces, data, job_levels, state.get("gearsets") or [],
-                               load_answers(args.answers), window=args.window,
-                               role_lookahead=args.role_lookahead, include_locked=not args.unlocked_only,
-                               recommended=state.get("recommended"), recipe_needs=needs,
-                               progress=None if "progress" in (state.get("errors") or []) else state.get("progress"),
-                               kept=adv.load_keep(args.keep_file), armoire_read=armoire_complete(state))
-
-    scope = None
-    market = None
-    marketable = None
-    if not args.no_market:
-        scope = args.world or (state.get("character") or {}).get("world") or adv.DEFAULT_SCOPE
-        ids = {v.piece.item_id for v in verdicts if v.action in ("", DESYNTH) and not data.gear[v.piece.item_id].untradable}
-        try:
-            marketable = adv.get_marketable(args.cache_dir)
-            market = adv.get_market(args.cache_dir, scope, [i for i in ids if i in marketable])
-        except Exception as e:  # network trouble should not kill the verdicts
-            adv.log(f"market lookup failed ({e}); continuing without prices")
-    apply_sell(verdicts, data, market, marketable)
+    data, verdicts, updates, scope, _, _ = evaluate(
+        state, cache_dir=args.cache_dir, answers=args.answers, keep_file=args.keep_file,
+        refresh=args.refresh_static, no_market=args.no_market, world=args.world, window=args.window,
+        role_lookahead=args.role_lookahead, include_locked=not args.unlocked_only)
+    pieces = [v.piece for v in verdicts]
+    job_levels = job_levels_of(state)
 
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
     except (AttributeError, ValueError):
         pass
     saddle_read = adv.saddlebag_read_from_state(state)
+    if args.json:
+        rows = [{"itemId": v.piece.item_id, "name": data.gear[v.piece.item_id].name, "hq": v.piece.hq,
+                 "where": v.piece.where, "group": v.piece.group, "action": v.action, "why": v.why,
+                 "side": v.side, "gearsets": v.gearsets, "seals": v.seals,
+                 "trace": [{"step": s, "applies": a, "text": t} for s, a, t in v.trace]} for v in verdicts]
+        adv.write_json_file(args.json, {"meta": adv.result_meta("bagmess", state.get("writtenAt"), saddle_read),
+                                        "pieces": rows, "gearsetUpdates": updates})
+    if args.no_table:
+        return 0
     if args.explain:
         if not saddle_read:
             print(f"WARNING: {adv.SADDLEBAG_WARNING}")
@@ -1410,13 +1501,4 @@ def run_bagmess(argv: list[str]) -> int:
     look = lookahead_text(args.window, args.role_lookahead, not args.unlocked_only)
     print(format_report(verdicts, updates, data, header_lines(state, played_jobs(job_levels), look, scope),
                         retainers, args.show_keep, not args.no_legend, look))
-    if args.json:
-        rows = [{"itemId": v.piece.item_id, "name": data.gear[v.piece.item_id].name, "hq": v.piece.hq,
-                 "where": v.piece.where, "group": v.piece.group, "action": v.action, "why": v.why,
-                 "side": v.side, "gearsets": v.gearsets, "seals": v.seals,
-                 "trace": [{"step": s, "applies": a, "text": t} for s, a, t in v.trace]} for v in verdicts]
-        with open(args.json, "w", encoding="utf-8") as f:
-            json.dump({"meta": {"version": adv.VERSION, "mode": "bagmess", "writtenAt": state.get("writtenAt"),
-                                "saddlebagRead": saddle_read},
-                       "pieces": rows, "gearsetUpdates": updates}, f, indent=1)
     return 0

@@ -369,7 +369,7 @@ def header_lines(state: dict, now: datetime | None = None) -> list[str]:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="advisor coffers",
+        prog=adv.command("coffers"),
         description="Which job to open each gear coffer on: every unopened gear coffer in the bags, saddlebag and "
                     "retainers, the job it should be opened on, the slot it fills, its item level and what it "
                     "replaces. A job that already owns as good or better anywhere (retainers, armoire and dresser "
@@ -382,6 +382,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--world", default=None, help="world or data center for prices (default: the character's world)")
     p.add_argument("--no-market", action="store_true", help="skip Universalis: no price on sell-unopened lines")
     p.add_argument("--json", type=Path, default=None, help="also write the advice as JSON")
+    p.add_argument("--no-table", action="store_true", help="do not print to stdout")
     return p
 
 
@@ -434,7 +435,8 @@ def run_coffers(argv: list[str]) -> int:
     if fixed:
         out += ["", f"== Other coffers ({len(fixed)}): the contents do not depend on the job =="]
         out += [f"  {cdata.other[h.item_id][0]} ({h.where}): {cdata.other[h.item_id][1]}" for h in fixed]
-    print("\n".join(out))
+    if not args.no_table:
+        print("\n".join(out))
     if args.json:
         def opt(o: Option) -> dict:
             return {"job": o.job, "level": o.level, "gain": o.gain, "replaces": _piece_text(o.replaces, data)}
@@ -445,8 +447,6 @@ def run_coffers(argv: list[str]) -> int:
                  "covered": [{"job": j, "level": lvl, "has": _piece_text(p, data), "onlyElsewhere": j in a.elsewhere}
                              for j, lvl, p in a.covered]}
                 for a in advice]
-        with open(args.json, "w", encoding="utf-8") as f:
-            json.dump({"meta": {"version": adv.VERSION, "mode": "coffers", "writtenAt": state.get("writtenAt"),
-                                "saddlebagRead": saddle_read},
-                       "coffers": rows}, f, indent=1)
+        adv.write_json_file(args.json, {"meta": adv.result_meta("coffers", state.get("writtenAt"), saddle_read),
+                                        "coffers": rows})
     return 0

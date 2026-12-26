@@ -6,18 +6,19 @@ them (or are there none), and what is it worth. It never touches the game.
 
 ## Commands and flags
 
-Every command has `--help`. Run them from the repo root as `python advisor/advisor.py ...`.
+Every command has `--help`. Run them from the repo root as `python advisor/advisor.py ...`. Exit codes, JSON output and files are summarized in [SCRIPTING.md](SCRIPTING.md).
 
 | Command | What it does |
 |---|---|
 | `cleanup` | One action per stack for recipe materials (food and potions only when a recipe uses them): CRAFT, LIST, VENDOR, DISCARD or USE. Grouped by who holds it, in the game's Sort order. [Details](#cleanup-mode) |
-| `cleanup keep <item>` | Never give this item a sell action. `keep forget <item>` undoes it; `keep list` shows your answers. |
-| `verdicts` | Export cleanup verdicts atomically to `verdicts.json` in the plugin config folder for in-game hover display (#16). |
+| `cleanup keep <item>` | Never give this item a sell action. `cleanup unkeep <item>` (or `keep forget <item>`) undoes it; `cleanup keep list` shows your answers. |
+| `verdicts` | Export cleanup and bagmess gear verdicts atomically to `verdicts.json` in the plugin config folder for in-game hover display (#16). |
 | `plan` | The cleanup list as a numbered checklist for one session, checking bag space (venture rewards included) and depositing only where the storage layout says. Same options as `cleanup`, except `--csv`, plus `--layout` and `--ventures`. [Details](#plan-one-session-as-a-checklist) |
 | `bagmess` | One action per piece of gear, BAG MESS order. [Details](#bag-mess-what-to-do-with-each-piece-of-gear) |
 | `bagmess glamour yes\|no\|forget\|list <item>` | Record whether you want a piece's (or an outfit's) look. |
-| `bagmess keep <item>` | Keep a piece of gear (a quest or keepsake piece): never an action or ASK again. `bagmess unkeep <item>` undoes it; `bagmess keep --list` shows what you keep. |
+| `bagmess keep <item>` | Keep a piece of gear (a quest or keepsake piece): never an action or ASK again. `bagmess unkeep <item>` undoes it; `bagmess keep list` shows what you keep. |
 | `coffers` | Which job to open each gear coffer on, checked against everything each job owns. [Details](#coffers-which-job-to-open-each-gear-coffer-on) |
+| `shops <item>` | Who sells an item for gil, and what it trades for. [Details](#shops-who-sells-it-what-it-trades-for) |
 | `ventures` | Rank 1-hour procurement ventures by how many new crafting-log recipes they unlock (`--retainer Name=JOB:LEVEL`, `--kind`, `--tier`, `--top`, `--json`). |
 | `batch` | All unfinished crafting-log checkboxes craftable from current holdings (sub-crafts, craft order, pull list with screen positions, bag-space check). |
 | `market` | Reprice diff for active retainer market listings and ranked candidates to fill empty market slots (`--world`, `--region`, `--no-market`, `--fresh`, `--slots`, `--json`). [Details](#market-reprice-listings-and-fill-empty-slots) |
@@ -31,13 +32,13 @@ Options for `cleanup` and `plan`:
 | `--world NAME` | world or data center for prices (default: the character's world) |
 | `--no-market` | no Universalis: no prices, and anything tradable is LIST |
 | `--threshold N` | the old action rule: LIST only at N gil per unit or a stack worth 10N, VENDOR otherwise |
-| `--keep-file PATH` | your keep answers (default `~/.config/ffxiv-advisor/keep.json`) |
+| `--keep-file PATH` | your keep answers (default `keep.json` in [your files folder](#your-files)) |
 | `--all-recipes` | old rule: every recipe counts, not just the level-by-level crafting log |
 | `--itemodr PATH`, `--no-positions` | where ITEMODR.DAT is for on-screen positions, or leave positions out |
 | `--cache-dir DIR`, `--refresh-static` | where sheets and prices are cached; re-download the sheets after a patch |
 | `--json PATH`, `--csv PATH`, `--no-table` | also write JSON (and CSV, cleanup only); do not print |
 | `--verdicts [PATH]` | cleanup only: also write `verdicts.json` atomically (default: the plugin's config folder) |
-| `--layout PATH` | plan only: the [storage layout](#storage-layout) (default `~/.config/ffxiv-advisor/layout.json`, else the advisor's own `layout.json`) |
+| `--layout PATH` | plan only: the [storage layout](#storage-layout) (default `layout.json` in [your files folder](#your-files), else the advisor's own `layout.json`) |
 | `--ventures N` | plan only: bag slots to keep free for [venture rewards](#venture-rewards) (default 2 per retainer; 0 when no venture is out) |
 
 Options for `bagmess`:
@@ -48,8 +49,9 @@ Options for `bagmess`:
 | `--window N` | only look N levels ahead for Best (default: every level up to 100) |
 | `--role-lookahead` | only look ahead to your highest job in the same role |
 | `--unlocked-only` | ignore jobs you have not unlocked |
-| `--answers PATH` | your glamour answers (default `~/.config/ffxiv-advisor/glamour.json`) |
-| `--keep-file PATH` | the gear you keep, shared with cleanup's keep answers (default `~/.config/ffxiv-advisor/keep.json`) |
+| `--answers PATH` | your glamour answers (default `glamour.json` in [your files folder](#your-files)) |
+| `--keep-file PATH` | the gear you keep, shared with cleanup's keep answers |
+| `--no-table` | do not print |
 | `--show-keep` | also list the pieces kept |
 | `--no-legend` | leave out the BAG MESS legend |
 | `--explain ITEM` | every step for one item, with the reason each one did or did not apply |
@@ -60,6 +62,10 @@ on another world or data center (default: the character's world), and `--no-mark
 price lookup.
 
 The flags of the full table (no command) are listed under [Usage](#usage).
+
+### Your files
+
+`keep.json`, `glamour.json` and `layout.json` are yours. On Windows they are in `%APPDATA%\ffxiv-advisor\`; elsewhere in `~/.config/ffxiv-advisor/`. On Windows a file that exists only under `~/.config/ffxiv-advisor/` is still read and written there.
 
 ## Cleanup mode
 
@@ -72,8 +78,18 @@ python advisor/advisor.py cleanup --no-market       # offline: no prices, anythi
 python advisor/advisor.py cleanup --json out.json --csv out.csv --no-table
 python advisor/advisor.py cleanup --verdicts        # also write verdicts.json for in-game hover
 python advisor/advisor.py verdicts                  # export verdicts.json directly (--out PATH to override)
-python advisor/advisor.py cleanup keep "Copper Ore"     # never sell this item (also: keep forget <item>, keep list)
+python advisor/advisor.py cleanup keep "Copper Ore"     # never sell this item (also: unkeep <item>, keep list)
 ```
+
+`verdicts.json` is `{"version": 1, "writtenAt": ..., "characterContentId": "...", "verdicts": {"<itemId>:nq|hq": {itemId, hq, name, action, summary,
+marketMin}}}`, written the same way by `verdicts` and `cleanup --verdicts`. Materials carry cleanup's action. Gear
+carries bagmess's (KEEP, RETRIEVE, ARMOIRE, DRESSER, OUTFIT, ASK, EXPERT, DESYNTH, LIST, VENDOR, DISCARD, STORED),
+using your glamour answers (`--answers`) and keep file. The game's hover does not say which copy is under the cursor,
+so copies of one gear item share an entry: `action` is the one that loses the least, and `summary` lists each when they
+differ, a confirmed armoire or dresser copy included. When the crafting recipes, job levels or gear sets could not be
+checked, advice to get rid of a piece reads `NOT CHECKED` and its `action` is ASK. `characterContentId` names the
+character the advice is for (left out when the snapshot has none); the plugin hides another character's advice. If the
+gear sheets cannot be had, the materials are still written and a warning says gear was left out.
 
 What it covers (#41, Daniel 2026-09-29): every SAFE item in bags, saddlebag and retainers that is
 a recipe ingredient. **Food and potions** (item category Meal or Medicine) are in only when a recipe
@@ -144,14 +160,14 @@ The output is shaped for the retainer window:
   as `outlier listing (689x world sales average 1,451)`. Listings under 10,000 gil, listings
   without sale history, and legitimately expensive items within 10x of their sales average
   are not flagged.
-- Keep answers (#41): `advisor cleanup keep <item>` keeps an item off the sell actions, for
+- Keep answers (#41): `cleanup keep <item>` keeps an item off the sell actions, for
   example a material you want to hold on to. They are stored in
-  `~/.config/ffxiv-advisor/keep.json` (`--keep-file`), and the footer names what was kept.
-  Gear is kept with `advisor bagmess keep <item>` instead (#9), in the same file.
+  `keep.json` in [your files folder](#your-files) (`--keep-file`), and the footer names what was kept.
+  Gear is kept with `bagmess keep <item>` instead (#9), in the same file.
 - A header says how old `state.json` is, who and which world, which retainers and which
   saddlebag containers are in the dump (or `empty` when opened and empty, `not read` when
   unread), and how many recipes are completed, with a WARNING line when the file is older
-  than 10 minutes, holds fewer than 3 retainers, or has not read the saddlebag in this
+  than 10 minutes or has not read the saddlebag in this
   session (open it once in game; an empty saddlebag with `saddlebagLoaded: true` from
   plugin 0.11.6.0+ does not trigger this; 0.11.4.0 and 0.11.5.0 wrote true from login, so
   with them an unread saddlebag is not caught). Every command that depends on the saddlebag
@@ -236,10 +252,10 @@ gear and material overflow, one crafting materials, one cooking materials. Befor
 Grade 6 Dark Matter and a Saurian Tabard to the cooking retainer because it had the most room.
 
 The retainer names in this repo (Kitaret, Ironkeeper, Quill'keeper) are made up. Your own
-layout, with your retainers, lives outside the repo at
-`~/.config/ffxiv-advisor/layout.json`, so the plan uses it when present instead of the example below.
+layout, with your retainers, lives outside the repo in [your files folder](#your-files), so the plan
+uses it when present instead of the example below.
 
-The layout is one JSON file the plan reads: `~/.config/ffxiv-advisor/layout.json` (`--layout PATH`).
+The layout is one JSON file the plan reads: `layout.json` (`--layout PATH`).
 While that file does not exist, the plan uses the advisor's own [`layout.json`](layout.json) and says
 so near the top (`storage layout: the default ...`); copy it there to change it. Editing the file changes the plan's advice with no
 code change.
@@ -282,9 +298,9 @@ and the first step that applies is its action.
 |---|---|---|
 | B, Best | KEEP | Best right now is the game's own Equip Recommended Gear pick for each job (plugin 0.5.0.0; Daniel, 2026-09-29: tie into the game's systems). The game only sees the armoury chest and equipped gear, so a piece in the bags, a retainer, the armoire or the dresser counts only when our ranking puts it above the game's pick. If the game had candidates and picked nothing (a shield for a two-handed job), nothing is best in that slot. For future levels, gear the game cannot see, and jobs without a current record, our ranking follows the Gearsetter plugin's order: weapon damage, scaling gear, the job's main stat (crafters and gatherers: their three stats), Vitality, equip level, defense, item level, with HQ bonuses included (substats left out: the game ignored them in a live test). The default errs on the side of keeping (Daniel, 2026-09-27): a piece is kept if it is the best piece you own for any of your jobs at its current level or at any later level up to 100 (80 for Blue Mage). That covers current gear, every upgrade on the way up, and gear saved for later. Jobs you have not unlocked count from the level they start at (Samurai and Red Mage 50, Gunbreaker and Dancer 60, Reaper and Sage 70, Viper and Pictomancer 80, Blue Mage and Beastmaster 1), because each arrives with its own gear for that level. Ties are all kept: two different pieces with the same item level (and HQ or not) are both best, since substats decide between them; a second copy of the same item is a duplicate, not a tie. The piece also has to suit the job: crafting stats for crafters, gathering stats for gatherers, the job's main stat for combat jobs; when a job owns nothing that suits it in a slot, the piece its own gearset uses is kept anyway. Narrowing is opt-in: `--window N` looks only N levels ahead, `--role-lookahead` only up to your highest job in the same role, `--unlocked-only` ignores jobs you have not unlocked. The copy you are wearing always stays. |
 | R, Recipe | KEEP | An unfinished level-by-level crafting-log recipe needs it, directly or further down (#41: a Blunt weapon for its Vintage recipe). The same check cleanup uses for OPEN. Cleanup never lists gear, so bagmess keeps these itself. Comes right after Best. |
-| K, Kept | KEEP | You keep it: `advisor bagmess keep <item>` (#9: quest and keepsake pieces that came back as ASK on every review). It is stored by item id in the same file as `cleanup keep` (`~/.config/ffxiv-advisor/keep.json`, `--keep-file`), so it survives every new dump. Every carried copy is KEEP, even one that Best or Recipe would keep anyway, and the piece is never listed in its group (not even with `--show-keep`): it is named once, on the `kept (advisor bagmess keep): ...` line at the end. A piece you are wearing stays "wearing it", and a copy in the armoire or dresser keeps its RETRIEVE or STORED verdict. `advisor bagmess unkeep <item>` stops keeping it; `advisor bagmess keep --list` shows what you keep. |
+| K, Kept | KEEP | You keep it: `bagmess keep <item>` (#9: quest and keepsake pieces that came back as ASK on every review). It is stored by item id in the same file as `cleanup keep` (`keep.json`, `--keep-file`), so it survives every new dump. Every carried copy is KEEP, even one that Best or Recipe would keep anyway, and the piece is never listed in its group (not even with `--show-keep`): it is named once, on the `kept: ...` line at the end. A piece you are wearing stays "wearing it", and a copy in the armoire or dresser keeps its RETRIEVE or STORED verdict. `bagmess unkeep <item>` stops keeping it; `bagmess keep list` shows what you keep. |
 | A, Armoire | ARMOIRE | The armoire takes it (the `Cabinet` sheet). Only one copy goes in. Without a complete armoire read (plugin 0.9.0.0 marks one `complete`, #42) the piece is ASK, "armoire not read": a copy may already be in the armoire, and that decides between ARMOIRE and the steps below (EXPERT, DESYNTH, sell). The header gives the armoire count with the age of the read it comes from (`armoire: 148 items, seen 3 days ago`), says "not confirmed complete" for a list from an older plugin, and "no complete read yet" when there is none. Using the armoire at an inn loads it in full. |
-| G, Glamour | DRESSER | You said you want its look: `advisor bagmess glamour yes <item>`. Answers live in `~/.config/ffxiv-advisor/glamour.json`. `glamour no <item>`, `glamour forget <item>` and `glamour list` do what they say. |
+| G, Glamour | DRESSER | You said you want its look: `bagmess glamour yes <item>`. Answers live in `glamour.json`. `glamour no <item>`, `glamour forget <item>` and `glamour list` do what they say. |
 | M, Materia | (side step) | Listed on any piece it applies to, whatever the action: convert gear at 100% spiritbond, and retrieve melded materia before a piece leaves. |
 | E, Expert delivery | EXPERT | Only gear the Grand Company accepts; otherwise the step is skipped (Daniel, 2026-09-27). That is Grand Company rank 6 or higher (the tab is hidden below that), a green, blue or pink name (Rarity 2, 3, 7) and a vendor sell price (Item.PriceLow above 0). Seals come from GCSupplyDutyReward for the item level. Checked in game on 2026-10-01 against the Expert Delivery list with Show All Items: all 286 armoury pieces agreed, every seal count matched. Gearset, HQ, melded and untradable pieces are accepted, and so are Calamity Salvager gear (24 augmented tomestone pieces) and off-hand crafting tools (6 Militia tools), although the wikis and AllaganLib say otherwise. The rank comes from plugin 0.7.0.0; an older dump assumes rank 6 and the trace says so. The seal cap per rank is not modelled: the game warns before it throws the excess away. |
 | S, Synthesis | DESYNTH | The item can be desynthesised (Item.Desynth), the quest Gone to Pieces is done, and the crafter that repairs it (ClassJobRepair) is level 30 or higher, the same check AutoRetainer makes. The piece's level never blocks: since patch 5.1 desynthesis cannot fail, a low skill only lowers the results. Equipped, gearset, melded, unique and untradable pieces are allowed behind a confirmation. Checked in game on 2026-10-01: the Desynthesis window listed the same 45 pieces with the same classes on the Main Hand/Off Hand and Equipped pages. The quest comes from plugin 0.7.0.0; an older dump assumes it is done and the trace says so. |
@@ -309,7 +325,7 @@ apply:
 Manderville Cane (item level 615, equip level 90, MainHand; WHM) in Armoury MainHand: ASK
   B no   not best: Diadochos Cane HQ (IL 640, Armoury MainHand) beats it for WHM 100
   A no   the armoire does not take it
-  G no   not asked yet; `advisor bagmess glamour yes <item>` makes it DRESSER
+  G no   not asked yet; `bagmess glamour yes <item>` makes it DRESSER
   M no   no materia to convert or retrieve
   E no   white or purple name, no expert delivery
   S no   cannot be desynthesised
@@ -556,7 +572,7 @@ Options:
 | `--json PATH`, `--csv PATH` | also write the result; JSON includes every consuming recipe with its done flag |
 | `--no-table` | do not print the table |
 
-Requires Python 3.10+ and nothing outside the standard library.
+Requires Python 3.11+ and nothing outside the standard library.
 
 ## The table
 
@@ -603,6 +619,12 @@ python -m pytest advisor
 
 Runs fully offline: the sheets are tiny hand-written CSVs and the Universalis fetchers
 are monkeypatched.
+
+The tests stay away from your own files. `advisor/conftest.py` points `APPDATA` and the home folder
+at a temporary folder before any advisor code loads, so a test that forgets to pass a path does not
+write over your advice, keep, layout or glamour files. Every `advisor/test_*.py` starts with
+`from advisor import conftest`. To run the tests against an older version of the advisor, copy
+`conftest.py` along with them: without it they stop at that import and nothing runs.
 
 ## Only the level-by-level crafting log counts (decided 2026-09-24, #20)
 

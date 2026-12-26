@@ -1,6 +1,8 @@
 """Offline tests for advisor/market.py (Refs #13)."""
 from __future__ import annotations
 
+from advisor import conftest  # noqa: F401  (keep first, see conftest.py)
+
 import json
 from pathlib import Path
 
@@ -160,7 +162,23 @@ def test_cli_market_offline(tmp_path: Path, capsys):
     assert rc == 0
     payload = json.loads(out_json.read_text(encoding="utf-8"))
     assert payload["totalFreeSlots"] == 20
+    assert payload["meta"]["mode"] == "market"   # TOF-30: every --json result says what it is
     assert "Mythril Sand" in capsys.readouterr().out
+
+
+def test_cli_market_leaves_out_kept_items_without_being_told_the_file(tmp_path: Path, monkeypatch, capsys):
+    """TOF-30: market reads the same keep file as cleanup and bagmess by default."""
+    _make_mini_sheets(tmp_path / "csv")
+    keep = tmp_path / "keep.json"
+    adv.save_keep(keep, {300})
+    monkeypatch.setattr(adv, "DEFAULT_KEEP", keep)
+    state = {"version": 1, "writtenAt": "2026-11-30T12:00:00Z", "inventory": [], "completedRecipes": [1],
+             "retainers": {"1": {"name": "Kitaret", "items": [
+                 {"container": "RetainerPage1", "slot": 0, "itemId": 300, "quantity": 10, "hq": False}]}}}
+    p = tmp_path / "state.json"
+    p.write_text(json.dumps(state), encoding="utf-8")
+    assert adv.run(["market", "--state", str(p), "--cache-dir", str(tmp_path), "--no-market"]) == 0
+    assert "Mythril Sand" not in capsys.readouterr().out
 
 
 def _ranking_state(tmp_path: Path) -> tuple[adv.Inventory, adv.StaticData]:

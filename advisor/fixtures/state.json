@@ -16,7 +16,13 @@
     {"container": "Inventory1", "slot": 7, "itemId": 5540, "quantity": 30, "hq": false, "collectable": false},
     {"container": "Inventory2", "slot": 3, "itemId": 5541, "quantity": 50, "hq": false, "collectable": false},
     {"container": "Crystals", "slot": 0, "itemId": 2, "quantity": 999, "hq": false, "collectable": false},
-    {"container": "SaddleBag1", "slot": 0, "itemId": 5540, "quantity": 10, "hq": false, "collectable": false}
+    {"container": "SaddleBag1", "slot": 0, "itemId": 5540, "quantity": 10, "hq": false, "collectable": false},
+    {"container": "Inventory2", "slot": 4, "itemId": 5498, "quantity": 5, "hq": false, "collectable": false},
+    {"container": "Inventory2", "slot": 5, "itemId": 5509, "quantity": 4, "hq": false, "collectable": false},
+    {"container": "Inventory2", "slot": 6, "itemId": 4760, "quantity": 6, "hq": false, "collectable": false},
+    {"container": "Inventory3", "slot": 0, "itemId": 2629, "quantity": 1, "hq": false, "collectable": false},
+    {"container": "Inventory3", "slot": 1, "itemId": 2960, "quantity": 1, "hq": false, "collectable": false},
+    {"container": "ArmoryMainHand", "slot": 0, "itemId": 1958, "quantity": 1, "hq": false, "collectable": false}
   ],
   "retainers": {
     "1001": {
@@ -31,15 +37,19 @@
         {"container": "RetainerPage1", "slot": 1, "itemId": 5111, "quantity": 40, "hq": false, "collectable": false},
         {"container": "RetainerPage2", "slot": 0, "itemId": 5540, "quantity": 40, "hq": false, "collectable": false},
         {"container": "RetainerMarket", "slot": 0, "itemId": 5540, "quantity": 20, "hq": false, "collectable": false, "price": 180},
-        {"container": "RetainerMarket", "slot": 1, "itemId": 5541, "quantity": 99, "hq": false, "collectable": false, "price": 95}
+        {"container": "RetainerMarket", "slot": 1, "itemId": 5541, "quantity": 99, "hq": false, "collectable": false, "price": 95},
+        {"container": "RetainerPage2", "slot": 0, "itemId": 4766, "quantity": 12, "hq": false, "collectable": false}
       ]
     }
   },
-  "completedRecipes": [1, 170, 663, 688, 1471, 3613],
+  "completedRecipes": [1, 170, 507, 663, 688, 926, 940, 963, 964, 1153, 1164, 1471, 1925, 3613],
   "unlockedSecretRecipeBooks": [1],
   "gatheredItems": [],
   "caughtFish": [],
   "unlockedMounts": [],
   "unlockedMinions": [],
-  "unlockedOrchestrion": []
+  "unlockedOrchestrion": [],
+  "jobLevels": {"CUL": 30, "ALC": 30, "BSM": 5, "CNJ": 20, "WHM": 20},
+  "gearsets": [],
+  "saddlebagLoaded": true
 }
