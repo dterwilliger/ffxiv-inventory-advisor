@@ -8,16 +8,21 @@ public sealed class StateFile
 {
     private sealed record KeepAnswers(List<uint> Keep);
 
-    internal void ReadAnswers(JsonSerializerOptions options, Action<Exception, string> warn)
+    internal void ReadAnswers(
+        JsonSerializerOptions options,
+        Action<Exception, string> warn,
+        string? appDataOverride = null,
+        string? homeOverride = null)
     {
         this.Keep = Read<KeepAnswers>("keep.json")?.Keep ?? [];
-        this.Glamour = Read<LookAnswers>("glamour.json") ?? new();
+        var glamour = Read<LookAnswers>("glamour.json");
+        this.Glamour = new LookAnswers(glamour?.Yes ?? [], glamour?.No ?? []);
 
         T? Read<T>(string name) where T : class
         {
             // Match advisor.layout.user_file independently for each file, including pre-migration installs.
-            var home = Environment.GetEnvironmentVariable("USERPROFILE") ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            var appData = Environment.GetEnvironmentVariable("APPDATA") ?? Path.Combine(home, "AppData", "Roaming");
+            var home = homeOverride ?? Environment.GetEnvironmentVariable("USERPROFILE") ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            var appData = appDataOverride ?? Environment.GetEnvironmentVariable("APPDATA") ?? Path.Combine(home, "AppData", "Roaming");
             var current = Path.Combine(appData, "ffxiv-advisor", name);
             var legacy = Path.Combine(home, ".config", "ffxiv-advisor", name);
             var path = File.Exists(current) ? current : legacy;

@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace InventoryAdvisor;
 
-internal enum AdviceChoice { Keep, StopKeeping, Yes, No }
+internal enum AdviceChoice { Keep, StopKeeping, Yes, No, ClearLook }
 
 internal readonly record struct ItemAnswer(uint ItemId, bool Gear, AdviceChoice Choice)
 {
@@ -15,6 +15,7 @@ internal readonly record struct ItemAnswer(uint ItemId, bool Gear, AdviceChoice 
             AdviceChoice.StopKeeping => [this.Gear ? "bagmess" : "cleanup", "unkeep", id],
             AdviceChoice.Yes when this.Gear => ["bagmess", "glamour", "yes", id],
             AdviceChoice.No when this.Gear => ["bagmess", "glamour", "no", id],
+            AdviceChoice.ClearLook when this.Gear => ["bagmess", "glamour", "forget", id],
             _ => throw new InvalidOperationException("Only gear has a look."),
         };
     }

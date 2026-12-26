@@ -104,7 +104,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>The last state.json written, for the status window. Replaced whole, as the write is off-thread.</summary>
     private volatile SavedSnapshot? lastSaved;
 
-    private sealed record SavedSnapshot(DateTime AtUtc, int Items, ulong ContentId, HashSet<uint> Kept);
+    private sealed record SavedSnapshot(
+        DateTime AtUtc,
+        int Items,
+        ulong ContentId,
+        HashSet<uint> Kept,
+        HashSet<uint> GlamourYes,
+        HashSet<uint> GlamourNo);
 
     /// <summary>Every retainer whose inventory has been seen loaded, keyed by retainer id. Persisted to retainers.json.</summary>
     private readonly Dictionary<string, RetainerRecord> retainers = new();
@@ -271,6 +277,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             this.verdictOverlay.Count,
             this.verdictOverlay.Groups,
             saved?.Kept,
+            saved?.GlamourYes,
+            saved?.GlamourNo,
             this.verdictOverlay.WrittenAtUtc,
             this.verdictOverlay.AdvisorVersion,
             this.pluginVersion,
@@ -1403,7 +1411,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
             {
                 state.ReadAnswers(JsonOptions, (ex, name) => this.log.Warning(ex, "Could not include {Name} in the item snapshot", name));
                 WriteAtomic(this.statePath, JsonSerializer.Serialize(state, JsonOptions));
-                this.lastSaved = new SavedSnapshot(captured, state.Inventory.Count, state.Character.ContentId, [.. state.Keep]);
+                this.lastSaved = new SavedSnapshot(
+                    captured,
+                    state.Inventory.Count,
+                    state.Character.ContentId,
+                    [.. state.Keep],
+                    [.. state.Glamour.Yes],
+                    [.. state.Glamour.No]);
                 wroteState = true;
                 if (retainersChanged)
                     WriteAtomic(this.retainersPath, JsonSerializer.Serialize(state.Retainers, JsonOptions));

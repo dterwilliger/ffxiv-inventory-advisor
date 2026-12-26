@@ -50,7 +50,7 @@ The words in the hover line are explained in [Words you will see](README.md#word
 
 1. After refreshing, scroll to **To do**. Type part of a name in **Find an item** or browse by action. Open a group to see the items, amounts, places and reasons.
 2. Press **Keep** to tell the advisor not to suggest selling that item. To undo it, find the item again and press **Stop keeping**. The advisor may still recommend keeping it for another reason.
-3. For gear under **Review before deciding**, answer **Want this look?** Choose **Yes** if you want the appearance, **No** if you do not. Follow any warning about unchecked storage first: your answer cannot replace a missing check.
+3. For gear under **Review before deciding**, answer **Want this look?** Choose **Yes** if you want the appearance, **No** if you do not. To change or undo an answer later, find the piece again and press **Yes**, **No** or **Clear answer**. Follow any warning about unchecked storage first: your answer cannot replace a missing check.
 4. Wait for advice to refresh, then check the list or hover the item. It may move to a different group. If the refresh fails, press **Refresh advice** again.
 
 Answers apply to all copies, including high quality, across characters on this PC. They only change recommendations. **No** never discards anything.

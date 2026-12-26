@@ -58,6 +58,7 @@ DEFAULT_ANSWERS = adv.user_file("glamour.json")
 KEPT_WHY = "you keep it (bagmess keep)"   # #9: quest and keepsake pieces, never asked about again
 # #42: without a complete armoire read, a piece the armoire takes may already have a copy there.
 ARMOIRE_NOT_READ = "armoire not read: use the armoire at an inn once, then run bagmess again"
+ASK_GLAMOUR_WHY = "nobody buys it: `glamour yes` sends it to the dresser, `glamour no` discards it, `keep` keeps it"
 
 # A base class shares its level with its job; judge gear for the job when it is unlocked.
 CLASS_TO_JOBS = {
@@ -951,7 +952,7 @@ def apply_sell(verdicts: list[Verdict], data: GearData, market: dict[int, dict |
         elif glamour_unasked:
             # Discarding cannot be undone and nobody pays for it, so the look decides (G).
             v.action = ASK
-            v.why = "nobody buys it: `glamour yes` sends it to the dresser, `glamour no` discards it, `keep` keeps it"
+            v.why = ASK_GLAMOUR_WHY
         else:
             v.action, v.why = "DISCARD", "nobody buys it"
         v.trace.append(("S", True, f"{v.action}: {v.why}"))
@@ -1185,6 +1186,30 @@ def format_explain(verdicts: list[Verdict], data: GearData, ids: set[int]) -> st
 # action that loses the least, so a kept copy is never presented as one to destroy.
 HOVER_ORDER = [KEEP, RETRIEVE, STORED, ARMOIRE, DRESSER, OUTFIT, ASK, EXPERT, DESYNTH, "LIST", "VENDOR", "DISCARD"]
 DISPOSALS = {EXPERT, DESYNTH, "LIST", "VENDOR", "DISCARD"}
+# Plain words for verdicts.json (in-game hover tip and To do list); bagmess CLI keeps command hints for agents.
+HOVER_WHY_PLAIN = {
+    KEPT_WHY: "You chose to keep this item.",
+    ARMOIRE_NOT_READ: "armoire not read: use the armoire at an inn once, then press Refresh advice",
+    ASK_GLAMOUR_WHY: (
+        "nobody buys it: choose in Inventory Advisor "
+        "(Yes recommends the glamour dresser, No recommends discarding, or Keep)"
+    ),
+}
+
+
+def hover_why_text(v: Verdict) -> str:
+    """Plain-word reason for verdicts.json, preserving materia steps and gearset warnings."""
+    why = HOVER_WHY_PLAIN.get(v.why, v.why)
+    extra: list[str] = []
+    if v.side and v.action != KEEP:
+        extra.extend(v.side)
+    elif v.side:
+        extra.extend(s for s in v.side if s.startswith("convert"))
+    if v.gearsets and v.action != KEEP:
+        extra.append("in gearset " + ", ".join(v.gearsets) + " (update it first)")
+    if extra:
+        why = why.rstrip(".") + "; " + "; ".join(extra)
+    return why
 
 
 def hover_entries(verdicts: list[Verdict], data: GearData, market: dict[int, dict | None] | None,
@@ -1200,7 +1225,7 @@ def hover_entries(verdicts: list[Verdict], data: GearData, market: dict[int, dic
         vs.sort(key=lambda v: HOVER_ORDER.index(v.action))
         lines: dict[tuple[str, str], list[str]] = defaultdict(list)
         for v in vs:
-            lines[(v.action, why_text(v))].append(v.piece.where)
+            lines[(v.action, hover_why_text(v))].append(v.piece.where)
         if len(lines) == 1:
             action, why = next(iter(lines))
             summary = f"{action}: {why}"

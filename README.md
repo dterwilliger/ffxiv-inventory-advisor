@@ -12,7 +12,7 @@ Open your storage, press **Refresh advice** in the plugin window (or type `/inva
 
 In game, **Open** on Inventory Advisor in `/xlplugins` opens the window: it shows the **Refresh advice** button, how old your advice is, what has been saved, and which storage you still need to open.
 
-Under **To do**, search for an item or open an action group. Each entry tells you how many you have, where to find them and why. Press **Keep** or **Stop keeping** to change your choice. For gear marked for review, answer **Want this look?** with **Yes** or **No**. [Make it yours](INSTALL.md#make-it-yours) explains how answers change advice.
+Under **To do**, search for an item or open an action group. Each entry tells you how many you have, where to find them and why. Press **Keep** or **Stop keeping** to change your choice. For gear marked for review (or already answered), answer or change **Want this look?** with **Yes**, **No** or **Clear answer**. [Make it yours](INSTALL.md#make-it-yours) explains how answers change advice.
 
 **Start here: [Install and first use](INSTALL.md).** No programming, no Python install and no terminal needed.
 

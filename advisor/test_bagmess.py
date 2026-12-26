@@ -1217,3 +1217,109 @@ def test_synced_look_only_applies_without_local_or_explicit_answers(sheets, tmp_
     assert helm("--answers", str(local)) == "EXPERT"
     bm.save_answers(local, {"yes": set(), "no": {100}})
     assert helm() == "EXPERT"
+
+
+def test_hover_entries_use_plain_words_while_cli_keeps_command_hints():
+    """In-game hover and To do summaries avoid terminal commands; bagmess CLI keeps them for agents."""
+    none = frozenset()
+    data = make_data(
+        gear(1, "Keepsake Axe", 10, 10, TANKS, slot="MainHand", stats=none, untradable=True),
+        gear(2, "Kept Gloves", 10, 10, TANKS, slot="Hands", stats=none, untradable=True),
+        gear(3, "Artifact Helm", 50, 50, TANKS, rarity=2, price_low=5),
+        gear(4, "Spiritbond Boots", 10, 10, TANKS, slot="Feet", stats=none, untradable=True),
+        gear(5, "Worn Tunic", 10, 10, TANKS, slot="Body", stats=none, untradable=True),
+        gear(9, "Best Helm", 90, 50, TANKS),
+        gear(10, "Best Axe", 90, 50, TANKS, slot="MainHand"),
+        armoire={3},
+    )
+    ps = [
+        piece(0, 1, "ArmoryMainHand"),
+        piece(1, 2, "Inventory1"),
+        piece(2, 3, "ArmoryHead"),
+        piece(3, 4, "Inventory1", spiritbond=bm.FULL_SPIRITBOND),
+        piece(4, 5, "EquippedItems"),
+        piece(5, 5, "Inventory2"),
+        piece(6, 9, "ArmoryHead"),
+        piece(7, 10, "ArmoryMainHand"),
+    ]
+    v, _ = run(ps, data, {"PLD": 55}, kept={2, 4}, armoire_read=False)
+    verdict_list = list(v.values())
+    bm.apply_sell(verdict_list, data, None)
+
+    entries = bm.hover_entries(verdict_list, data, None)
+    assert entries["1:nq"]["action"] == bm.ASK
+    assert entries["1:nq"]["summary"] == (
+        "ASK: nobody buys it: choose in Inventory Advisor "
+        "(Yes recommends the glamour dresser, No recommends discarding, or Keep)"
+    )
+    assert entries["2:nq"]["action"] == bm.KEEP
+    assert entries["2:nq"]["summary"] == "KEEP: You chose to keep this item."
+    assert entries["3:nq"]["action"] == bm.ASK
+    assert entries["3:nq"]["summary"] == (
+        "ASK: armoire not read: use the armoire at an inn once, then press Refresh advice"
+    )
+    assert entries["4:nq"]["action"] == bm.KEEP
+    assert entries["4:nq"]["summary"] == "KEEP: You chose to keep this item; convert to materia (100% spiritbond)"
+    assert entries["5:nq"]["summary"] == (
+        "2 copies differ. KEEP 1 (Equipped): wearing it | "
+        "ASK 1 (Bags): nobody buys it: choose in Inventory Advisor "
+        "(Yes recommends the glamour dresser, No recommends discarding, or Keep)"
+    )
+    for entry in entries.values():
+        summary = entry["summary"]
+        assert "bagmess" not in summary
+        assert "glamour yes" not in summary
+        assert "glamour no" not in summary
+        assert "`keep`" not in summary
+
+    report = bm.format_report(verdict_list, [], data, [], [], show_keep=True, legend=False)
+    assert bm.ASK_GLAMOUR_WHY in report
+    assert bm.ARMOIRE_NOT_READ in report
+    explain = bm.format_explain(verdict_list, data, {1, 2, 3})
+    assert bm.ASK_GLAMOUR_WHY in explain
+    assert bm.KEPT_WHY in explain
+    assert bm.ARMOIRE_NOT_READ in explain
+
+
+def test_verdicts_export_writes_plain_words_for_ask_kept_and_unread_armoire_gear(sheets, tmp_path, monkeypatch):
+    """verdicts.json carries plain words end-to-end for ASK, kept gear, and unread armoire gear."""
+    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda *a, **k: sheets)
+    from advisor import test_advisor as ta
+    ta.write_mini_sheets(tmp_path / "cache" / "csv")
+    monkeypatch.setattr(adv, "fetch_sheet_text", lambda name: (_ for _ in ()).throw(RuntimeError(f"offline: {name}")))
+
+    # Add an untradable, zero-price glamour piece (103) to trigger ASK nobody-buys-it.
+    with open(sheets / "Item.csv", "a", encoding="utf-8", newline="") as f:
+        csv.writer(f).writerow(
+            [103, "Ceremonial Helm", 10, 10, 59, 3, 1, True, False, False, 0, 0, 10, True, 0, 0, 0, 0, 0, 0]
+        )
+
+    keep_path = tmp_path / "keep.json"
+    adv.save_keep(keep_path, {100})
+    state = json.loads(ta.FIXTURE.read_text(encoding="utf-8"))
+    state["jobLevels"] = {"GLA": 50, "PLD": 50, "ARM": 35}
+    state["armoire"] = None
+    state["inventory"] += [
+        {"container": "ArmoryHead", "slot": 0, "itemId": 101, "quantity": 1},
+        {"container": "Inventory3", "slot": 0, "itemId": 100, "quantity": 1},
+        {"container": "Inventory3", "slot": 1, "itemId": 102, "quantity": 1},
+        {"container": "Inventory3", "slot": 2, "itemId": 103, "quantity": 1},
+    ]
+    sp = tmp_path / "state.json"
+    sp.write_text(json.dumps(state), encoding="utf-8")
+    out = tmp_path / "verdicts.json"
+    rc = adv.run([
+        "verdicts", "--state", str(sp), "--cache-dir", str(tmp_path / "cache"), "--no-market",
+        "--no-positions", "--no-shops", "--keep-file", str(keep_path),
+        "--answers", str(tmp_path / "g.json"), "--out", str(out),
+    ])
+    assert rc == 0
+    verdicts = json.loads(out.read_text(encoding="utf-8"))["verdicts"]
+    assert verdicts["100:nq"]["summary"] == "KEEP: You chose to keep this item."
+    assert verdicts["102:nq"]["summary"] == (
+        "ASK: armoire not read: use the armoire at an inn once, then press Refresh advice"
+    )
+    assert verdicts["103:nq"]["summary"] == (
+        "ASK: nobody buys it: choose in Inventory Advisor "
+        "(Yes recommends the glamour dresser, No recommends discarding, or Keep)"
+    )

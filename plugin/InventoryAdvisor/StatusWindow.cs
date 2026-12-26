@@ -20,6 +20,8 @@ internal sealed record PluginStatus(
     int AdviceCount,
     IReadOnlyList<IGrouping<string, VerdictEntry>> Groups,
     IReadOnlySet<uint>? Kept,
+    IReadOnlySet<uint>? GlamourYes,
+    IReadOnlySet<uint>? GlamourNo,
     DateTime? AdviceWrittenAtUtc,
     string? AdviceAdvisorVersion,
     string PluginVersion,
@@ -223,24 +225,28 @@ internal sealed class StatusWindow : Window
                     ImGui.TextUnformatted(string.Join("; ", entry.Where));
                 else
                     ImGui.TextUnformatted("Refresh advice to see how many and where.");
-                var prefix = entry.Action + ": ";
-                var reason = entry.Summary.StartsWith(prefix, StringComparison.Ordinal)
-                    ? entry.Summary[prefix.Length..] : entry.Summary;
-                ImGui.TextUnformatted(reason.Replace("you keep it (bagmess keep)", "You chose to keep this item.")
-                    .Replace("run bagmess again", "press Refresh advice")
-                    .Replace("`glamour yes` sends it to the dresser, `glamour no` discards it, `keep` keeps it",
-                        "Yes recommends the glamour dresser. No recommends discarding it."));
-                var kept = status.Kept?.Contains(entry.ItemId) == true;
-                if (ImGui.Button(kept ? "Stop keeping" : "Keep"))
-                    this.answer(entry, kept ? AdviceChoice.StopKeeping : AdviceChoice.Keep);
-                if (entry.Action == "ASK")
+                var view = TodoItemChoices.Describe(entry, status.Kept, status.GlamourYes, status.GlamourNo);
+                ImGui.TextUnformatted(view.Reason);
+                if (ImGui.Button(view.IsKept ? "Stop keeping" : "Keep"))
+                    this.answer(entry, view.IsKept ? AdviceChoice.StopKeeping : AdviceChoice.Keep);
+                if (view.ShowLookChoices)
                 {
-                    ImGui.TextUnformatted("Want this look?");
+                    ImGui.TextUnformatted(view.LookHeading);
+                    ImGui.BeginDisabled(!view.CanChooseYes);
                     if (ImGui.Button("Yes"))
                         this.answer(entry, AdviceChoice.Yes);
+                    ImGui.EndDisabled();
                     ImGui.SameLine();
+                    ImGui.BeginDisabled(!view.CanChooseNo);
                     if (ImGui.Button("No"))
                         this.answer(entry, AdviceChoice.No);
+                    ImGui.EndDisabled();
+                    if (view.ShowClearLook)
+                    {
+                        ImGui.SameLine();
+                        if (ImGui.Button("Clear answer"))
+                            this.answer(entry, AdviceChoice.ClearLook);
+                    }
                 }
                 ImGui.Separator();
                 ImGui.PopID();

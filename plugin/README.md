@@ -89,7 +89,7 @@ with a plain note explaining what goes online on a press. Nothing runs or goes o
 writes a trigger file or sends game input. Advice marked for another character is neither shown on hover nor counted as
 current.
 
-**To do** groups the same cached `verdicts.json` entries by action, independently of the hover toggle. It shows `quantity` and `where` when available. The item sheet's equip slot selects `bagmess` for gear or `cleanup` for materials. The buttons run `keep ID` or `unkeep ID` under that command, or `bagmess glamour yes|no ID` for `ASK`. A successful answer keeps the same single-flight reservation through a new snapshot and refresh, including the current market setting. No answer acts on the game.
+**To do** groups the same cached `verdicts.json` entries by action, independently of the hover toggle. It shows `quantity` and `where` when available. The item sheet's equip slot selects `bagmess` for gear or `cleanup` for materials. The buttons run `keep ID` or `unkeep ID` under that command, or `bagmess glamour yes|no|forget ID` for `ASK` and already-answered gear. A successful answer keeps the same single-flight reservation through a new snapshot and refresh, including the current market setting. No answer acts on the game.
 
 Each `state.json` includes `keep` (item IDs) and `glamour` (`yes` and `no` ID arrays) from the advisor's local files. These are copies for [synced reports](../advisor/SCRIPTING.md#verdictsjson-output), not another place to edit answers.
 
