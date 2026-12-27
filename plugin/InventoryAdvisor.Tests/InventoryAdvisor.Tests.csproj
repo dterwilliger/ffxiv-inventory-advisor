@@ -19,6 +19,7 @@
     <Compile Include="..\InventoryAdvisor\AdvisorRefreshRunner.cs" />
     <Compile Include="..\InventoryAdvisor\AdvisorWrapper.cs" />
     <Compile Include="..\InventoryAdvisor\CommandTrigger.cs" />
+    <Compile Include="..\InventoryAdvisor\PluginCommand.cs" />
     <Compile Include="..\InventoryAdvisor\Models.cs" />
     <Compile Include="..\InventoryAdvisor\TodoItemChoices.cs" />
     <Compile Include="..\InventoryAdvisor\VerdictReader.cs" />

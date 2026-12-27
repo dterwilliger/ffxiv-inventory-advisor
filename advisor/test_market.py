@@ -147,7 +147,7 @@ def test_cli_market_offline(tmp_path: Path, capsys):
         "inventory": [],
         "retainers": {"1": {"name": "Kitaret", "items": [{"container": "RetainerPage1", "slot": 0, "itemId": 300, "quantity": 10, "hq": False}]}},
         "completedRecipes": [1],
-        "jobLevels": {"BSM": 50},
+        "jobLevels": {"BSM": 10},
     }
     p = tmp_path / "state.json"
     p.write_text(json.dumps(state), encoding="utf-8")
@@ -195,7 +195,7 @@ def _ranking_state(tmp_path: Path) -> tuple[adv.Inventory, adv.StaticData]:
         ],
         "retainers": {"1": {"name": "Kitaret", "items": []}},
         "completedRecipes": [1],
-        "jobLevels": {"BSM": 50},
+        "jobLevels": {"BSM": 10},   # below the sand's recipe, so nothing to craft
     }
     p = tmp_path / "state.json"
     p.write_text(json.dumps(state), encoding="utf-8")
@@ -223,9 +223,9 @@ def test_candidates_rank_by_real_price_and_placeholder_last(tmp_path: Path):
     }
     res = market.analyse_market(inv, data, boards, marketable={300, 301, 302, 304})
     order = [c["item"] for c in res["candidates"]]
-    # Materia 2 x 5,000 = 10,000; Mythril Sand 20 x 300 = 6,000;
-    # Huge Stack Ore 90 x 1 = 90; Lonely Hide has nothing but the placeholder.
-    assert order == ["Savage Aim Materia V", "Mythril Sand", "Huge Stack Ore", "Lonely Hide"]
+    # Materials before materia, then the rest (2026-12-24). Within the rest: Huge Stack Ore 90 x 1 = 90,
+    # and Lonely Hide has nothing but the placeholder.
+    assert order == ["Mythril Sand", "Savage Aim Materia V", "Huge Stack Ore", "Lonely Hide"]
     by_name = {c["item"]: c for c in res["candidates"]}
     assert by_name["Mythril Sand"]["signalPrice"] == 300
     assert by_name["Mythril Sand"]["stackValue"] == 20 * 300  # min(sales median 300, rule price 319)

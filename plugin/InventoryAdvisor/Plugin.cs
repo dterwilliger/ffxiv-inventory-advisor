@@ -95,8 +95,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly AdvisorRefreshRunner refreshRunner;
     private readonly CommandTrigger commandTrigger;
     private readonly ConcurrentQueue<(bool IsError, string Message)> pendingChatMessages = new();
-    private readonly ConcurrentQueue<bool> answered = new();
-    private (bool LookUpMarketPrices, bool AnnounceInChat)? pendingRefresh;
+    private volatile bool answersChanged;
+    private (bool LookUpMarketPrices, bool AnnounceInChat, ItemAnswer? Answer)? pendingRefresh;
     private PluginConfig config = new();
     private readonly WindowSystem windows = new("InventoryAdvisor");
     private readonly StatusWindow statusWindow;
@@ -204,6 +204,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         this.commandManager.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
             HelpMessage = "Write state.json now and print what was written. "
+                        + "\"/invadvisor open\" and \"/invadvisor close\" open or close the status window. "
                         + "\"/invadvisor refresh\" saves state.json and refreshes hover advice with the packed advisor. "
                         + "\"/invadvisor help\" lists the commands without writing. "
                         + "\"/invadvisor recommend\" asks the game's Recommended Gear for every class and job again. "
@@ -256,6 +257,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     private void OpenStatusWindow() => this.statusWindow.IsOpen = true;
+
+    private void CloseStatusWindow() => this.statusWindow.IsOpen = false;
 
     private PluginStatus ReadStatus()
     {
@@ -344,16 +347,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void PrintHelp()
     {
-        foreach (var line in new[]
-        {
-            "/invadvisor: save your items to state.json now.",
-            "/invadvisor refresh: save your items and refresh hover advice.",
-            "/invadvisor help: this list.",
-            "/invadvisor recommend: ask the game's Recommended Gear for every job again.",
-            "/invadvisor verdicts on|off: advice when you hover an item.",
-            "/invadvisor triggers on|off: trigger files for scripts, off by default.",
-            "Status window: /xlplugins, Inventory Advisor, Open.",
-        })
+        foreach (var line in PluginCommand.HelpLines)
         {
             this.chatGui.Print(line, ChatTag);
         }
@@ -478,8 +472,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
             this.PollLoginTrigger(now);
         else
             this.NoteIgnoredTriggers(now);
-        if (this.answered.TryDequeue(out var market))
-            this.pendingRefresh = (market, false);
+        if (this.answersChanged)
+        {
+            // Write state.json again now, so it and the window's buttons show the answer just saved.
+            this.answersChanged = false;
+            this.lastWriteUtc = DateTime.MinValue;
+        }
         // Only on logout: LocalPlayer is also null during a zone change, which does not unread the saddlebag.
         if (!this.clientState.IsLoggedIn)
         {
@@ -493,7 +491,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 this.pendingRefresh = null;
                 this.refreshRunner.CompleteWithFailure(
                     RefreshFailureKind.NoData,
-                    "Logged out before advice could refresh.",
+                    dropped.Answer == null
+                        ? "Logged out before advice could refresh."
+                        : "Logged out before your answer could be saved.",
                     dropped.AnnounceInChat ? r => this.pendingChatMessages.Enqueue((true, r.Message)) : null);
             }
         }
@@ -508,7 +508,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             this.pendingRefresh = null;
             this.lastWriteUtc = now;
-            this.WriteStateAndRefresh(queued.LookUpMarketPrices, queued.AnnounceInChat);
+            this.WriteStateAndRefresh(queued.LookUpMarketPrices, queued.AnnounceInChat, queued.Answer);
         }
 
         if (this.config.ShowHoverVerdicts)
@@ -1093,8 +1093,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return;
 
         var answer = new ItemAnswer(entry.ItemId, item.EquipSlotCategory.RowId != 0, choice);
-        var market = this.config.LookUpMarketPrices;
-        _ = this.refreshRunner.SaveAnswerAfterBeginAsync(this.statePath, answer, () => this.answered.Enqueue(market));
+        this.StartReservedRefresh(this.config.LookUpMarketPrices, announceInChat: false, answer);
     }
 
     private void RequestRefresh(bool announceInChat)
@@ -1123,20 +1122,27 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 ChatTag);
         }
 
+        this.StartReservedRefresh(lookUpMarketPrices, announceInChat, answer: null);
+    }
+
+    private void StartReservedRefresh(bool lookUpMarketPrices, bool announceInChat, ItemAnswer? answer)
+    {
         if (Volatile.Read(ref this.writeInProgress) != 0)
         {
-            this.pendingRefresh = (lookUpMarketPrices, announceInChat);
+            this.pendingRefresh = (lookUpMarketPrices, announceInChat, answer);
             return;
         }
 
         this.lastWriteUtc = DateTime.UtcNow;
-        this.WriteStateAndRefresh(lookUpMarketPrices, announceInChat);
+        this.WriteStateAndRefresh(lookUpMarketPrices, announceInChat, answer);
     }
 
-    private void WriteStateAndRefresh(bool lookUpMarketPrices, bool announceInChat)
+    private void WriteStateAndRefresh(bool lookUpMarketPrices, bool announceInChat, ItemAnswer? answer)
     {
         void OnFinished(RefreshSnapshot result)
         {
+            if (answer != null)
+                this.answersChanged = true;
             if (!announceInChat)
                 return;
             var isError = result.Phase == RefreshPhase.Failed;
@@ -1149,80 +1155,80 @@ public sealed unsafe class Plugin : IDalamudPlugin
             {
                 this.refreshRunner.CompleteWithFailure(
                     RefreshFailureKind.NoData,
-                    "Could not save your items to state.json. See dalamud.log for details.",
+                    answer == null
+                        ? "Could not save your items to state.json. See dalamud.log for details."
+                        : "Could not save your items to state.json, so your answer was not saved. See dalamud.log for details.",
                     OnFinished);
                 return;
             }
 
-            _ = this.refreshRunner.RunAfterBeginAsync(this.statePath, this.verdictsPath, lookUpMarketPrices, OnFinished);
+            _ = this.refreshRunner.RunAfterBeginAsync(this.statePath, this.verdictsPath, lookUpMarketPrices, OnFinished, answer);
         });
     }
 
     private void OnCommand(string command, string arguments)
     {
-        var trimmed = arguments.Trim();
-        var words = trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length > 0 && words[0].Equals("help", StringComparison.OrdinalIgnoreCase))
-        {
-            this.PrintHelp();
-            return;
-        }
-        if (words.Length > 0 && words[0].Equals("verdicts", StringComparison.OrdinalIgnoreCase))
-        {
-            var arg = words.Length > 1 ? words[1] : string.Empty;
-            if (words.Length <= 2 && arg.Equals("on", StringComparison.OrdinalIgnoreCase))
-                this.SetHoverVerdicts(true);
-            else if (words.Length <= 2 && arg.Equals("off", StringComparison.OrdinalIgnoreCase))
-                this.SetHoverVerdicts(false);
-            else
-            {
-                var status = this.config.ShowHoverVerdicts ? "on (default)" : "off";
-                this.chatGui.Print($"Hover verdicts are {status}. Use \"/invadvisor verdicts on\" or \"/invadvisor verdicts off\".", ChatTag);
-            }
-            return;
-        }
-        if (words.Length > 0 && words[0].Equals("triggers", StringComparison.OrdinalIgnoreCase))
-        {
-            var arg = words.Length > 1 ? words[1] : string.Empty;
-            if (words.Length <= 2 && arg.Equals("on", StringComparison.OrdinalIgnoreCase))
-            {
-                this.SetTriggers(true);
-            }
-            else if (words.Length <= 2 && arg.Equals("off", StringComparison.OrdinalIgnoreCase))
-            {
-                this.SetTriggers(false);
-            }
-            else
-            {
-                var status = this.config.EnableAutomationTriggers ? "on (opt-in)" : "off (read-only, the default)";
-                this.chatGui.Print($"Automation trigger files are {status}. Use \"/invadvisor triggers on\" or \"/invadvisor triggers off\".", ChatTag);
-            }
-            return;
-        }
-
-        if (!this.clientState.IsLoggedIn || this.objectTable.LocalPlayer == null)
+        var action = PluginCommand.Parse(arguments);
+        if (!PluginCommand.WorksWhileLoggedOut(action) && (!this.clientState.IsLoggedIn || this.objectTable.LocalPlayer == null))
         {
             this.chatGui.PrintError("Not logged in; nothing written.", ChatTag);
             return;
         }
 
-        if (trimmed.Equals("refresh", StringComparison.OrdinalIgnoreCase))
+        switch (action)
         {
-            this.RequestRefresh(announceInChat: true);
-            return;
+            case PluginCommandAction.Help:
+                this.PrintHelp();
+                return;
+            case PluginCommandAction.OpenWindow:
+                this.OpenStatusWindow();
+                this.log.Information("Status window opened via {Command}", command);
+                return;
+            case PluginCommandAction.CloseWindow:
+                this.CloseStatusWindow();
+                this.log.Information("Status window closed via {Command}", command);
+                return;
+            case PluginCommandAction.VerdictsOn:
+                this.SetHoverVerdicts(true);
+                return;
+            case PluginCommandAction.VerdictsOff:
+                this.SetHoverVerdicts(false);
+                return;
+            case PluginCommandAction.VerdictsStatus:
+            {
+                var status = this.config.ShowHoverVerdicts ? "on (default)" : "off";
+                this.chatGui.Print($"Hover verdicts are {status}. Use \"/invadvisor verdicts on\" or \"/invadvisor verdicts off\".", ChatTag);
+                return;
+            }
+            case PluginCommandAction.TriggersOn:
+                this.SetTriggers(true);
+                return;
+            case PluginCommandAction.TriggersOff:
+                this.SetTriggers(false);
+                return;
+            case PluginCommandAction.TriggersStatus:
+            {
+                var status = this.config.EnableAutomationTriggers ? "on (opt-in)" : "off (read-only, the default)";
+                this.chatGui.Print($"Automation trigger files are {status}. Use \"/invadvisor triggers on\" or \"/invadvisor triggers off\".", ChatTag);
+                return;
+            }
+            case PluginCommandAction.Refresh:
+                this.RequestRefresh(announceInChat: true);
+                return;
+            case PluginCommandAction.Recommend:
+            {
+                var count = this.QueueRecommendations(announce: true);
+                this.chatGui.Print(count > 0
+                    ? $"Asking the game's Recommended Gear for {count} classes and jobs; state.json follows when done."
+                    : "Recommended Gear is already being collected.", ChatTag);
+                return;
+            }
+            case PluginCommandAction.WriteState:
+            default:
+                this.lastWriteUtc = DateTime.UtcNow;
+                this.WriteState(announce: true);
+                return;
         }
-
-        if (trimmed.Equals("recommend", StringComparison.OrdinalIgnoreCase))
-        {
-            var count = this.QueueRecommendations(announce: true);
-            this.chatGui.Print(count > 0
-                ? $"Asking the game's Recommended Gear for {count} classes and jobs; state.json follows when done."
-                : "Recommended Gear is already being collected.", ChatTag);
-            return;
-        }
-
-        this.lastWriteUtc = DateTime.UtcNow;
-        this.WriteState(announce: true);
     }
 
     /// <summary>

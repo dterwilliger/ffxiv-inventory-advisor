@@ -46,7 +46,8 @@ internal static class TodoItemChoices
             : glamourNo?.Contains(entry.ItemId) == true
                 ? LookAnswer.No
                 : LookAnswer.None;
-        var showLook = entry.Action == "ASK" || look != LookAnswer.None;
+        // Older verdicts.json files omit askLook; fall back to ASK and OUTFIT until refreshed.
+        var showLook = (entry.AskLook ?? (entry.Action is "ASK" or "OUTFIT")) || look != LookAnswer.None;
         return new TodoItemView(reason, isKept, look, showLook);
     }
 }

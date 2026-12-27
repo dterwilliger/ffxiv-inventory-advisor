@@ -76,7 +76,7 @@ while logged out or on the title screen (`IClientState.IsLoggedIn` false or no l
 
 ## Status window
 
-**Open** and **Settings** (the cog) on Inventory Advisor in `/xlplugins` open the same window. On a first install
+`/invadvisor open` (or **Open** and **Settings**, the cog, on Inventory Advisor in `/xlplugins`) opens the same window, and `/invadvisor close` closes it. On a first install
 (when neither `config.json` nor `state.json` exists yet), the window opens automatically once and shows three
 getting-started steps (open your storage, press **Refresh advice**, hover an item). It shows **Refresh advice** (saves `state.json`, then runs the packed
 `python.exe` with `verdicts` off-thread, hidden, at low priority, one at a time, with a 180-second timeout, and stopped
@@ -89,9 +89,9 @@ with a plain note explaining what goes online on a press. Nothing runs or goes o
 writes a trigger file or sends game input. Advice marked for another character is neither shown on hover nor counted as
 current.
 
-**To do** groups the same cached `verdicts.json` entries by action, independently of the hover toggle. It shows `quantity` and `where` when available. The item sheet's equip slot selects `bagmess` for gear or `cleanup` for materials. The buttons run `keep ID` or `unkeep ID` under that command, or `bagmess glamour yes|no|forget ID` for `ASK` and already-answered gear. A successful answer keeps the same single-flight reservation through a new snapshot and refresh, including the current market setting. No answer acts on the game.
+**To do** groups the same cached `verdicts.json` entries by action, independently of the hover toggle. It shows `quantity` and `where` when available. The item sheet's equip slot selects `bagmess` for gear or `cleanup` for materials. The buttons run `keep ID` or `unkeep ID` under that command, or `bagmess glamour yes|no|forget ID` for gear marked `askLook` in `verdicts.json` (any entry whose text asks the look question, including multi-copy entries under `KEEP`, and `OUTFIT` gear; older files without `askLook` fall back to `ASK` and `OUTFIT`) and already-answered gear. A press saves a new snapshot, then one advisor run (`verdicts --answer ...`) saves the answer and refreshes under the same single-flight reservation, with the current market setting; the plugin then saves the snapshot again so it carries the answer. No answer acts on the game.
 
-Each `state.json` includes `keep` (item IDs) and `glamour` (`yes` and `no` ID arrays) from the advisor's local files. These are copies for [synced reports](../advisor/SCRIPTING.md#verdictsjson-output), not another place to edit answers.
+Each `state.json` includes `keep` (item IDs) and `glamour` (`yes` and `no` ID arrays) from the advisor's local files, plus `keepKinds` and `keepAmounts` when `keep.json` has `kinds` or `amounts`. These are copies for [synced reports](../advisor/SCRIPTING.md#verdictsjson-output), not another place to edit answers.
 
 ## `/invadvisor`
 
@@ -99,6 +99,8 @@ Each `state.json` includes `keep` (item IDs) and `glamour` (`yes` and `no` ID ar
 
 Forces an immediate write and prints one chat line, e.g.
 `[Inventory Advisor] Wrote state.json: 812 items, 2410 recipes, 611 gathered, 402 fish, 118 mounts, 240 minions, 310 orchestrion, 12 master books, 31 job levels, 18 gearsets, 2 retainers.`
+
+`/invadvisor open` opens the status window and `/invadvisor close` closes it. Both work at any time, logged in or not, and write nothing.
 
 `/invadvisor refresh` saves `state.json` and starts the packed advisor (`verdicts`) off-thread, respecting the **Look up
 market prices** setting, and prints the result or error in chat when finished.

@@ -21,7 +21,7 @@ For Final Fantasy XIV on a Windows PC. Set aside about 5 minutes. You do not nee
 
    ![The Plugin Installer window with Inventory Advisor typed in the search box and listed below](docs/images/install-search-plugin.png)
 
-The first time you install it, the **Inventory Advisor** window opens by itself with three steps. To open it again later, click **Open** on Inventory Advisor in `/xlplugins`.
+The first time you install it, the **Inventory Advisor** window opens by itself with three steps. To open it again later, type `/invadvisor open` in chat (or click **Open** on Inventory Advisor in `/xlplugins`); `/invadvisor close` closes it.
 
 ## 2. Open your storage once
 
@@ -50,8 +50,10 @@ The words in the hover line are explained in [Words you will see](README.md#word
 
 1. After refreshing, scroll to **To do**. Type part of a name in **Find an item** or browse by action. Open a group to see the items, amounts, places and reasons.
 2. Press **Keep** to tell the advisor not to suggest selling that item. To undo it, find the item again and press **Stop keeping**. The advisor may still recommend keeping it for another reason.
-3. For gear under **Review before deciding**, answer **Want this look?** Choose **Yes** if you want the appearance, **No** if you do not. To change or undo an answer later, find the piece again and press **Yes**, **No** or **Clear answer**. Follow any warning about unchecked storage first: your answer cannot replace a missing check.
+3. Wherever gear shows **Want this look?**—under **Review before deciding**, **Save for an outfit**, or **Keep** when a spare copy asks about its look—choose **Yes** if you want the appearance, or **No** if you do not (for outfit gear, **No** refuses the outfit look and moves the piece on). To change or undo an answer later, find the piece again and press **Yes**, **No** or **Clear answer**. Follow any warning about unchecked storage first: your answer cannot replace a missing check.
 4. Wait for advice to refresh, then check the list or hover the item. It may move to a different group. If the refresh fails, press **Refresh advice** again.
+
+A line that says **Kept by your rule** comes from a kind or an amount set with the [keep commands](advisor/README.md#keep-rules); change it there.
 
 Answers apply to all copies, including high quality, across characters on this PC. They only change recommendations. **No** never discards anything.
 

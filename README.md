@@ -10,9 +10,9 @@ Open your storage, press **Refresh advice** in the plugin window (or type `/inva
 
 ![A tooltip in the game inventory reading LIST: all 2 level-log recipes done, 300 gil](docs/images/hover-advice.png)
 
-In game, **Open** on Inventory Advisor in `/xlplugins` opens the window: it shows the **Refresh advice** button, how old your advice is, what has been saved, and which storage you still need to open.
+In game, type `/invadvisor open` (or click **Open** on Inventory Advisor in `/xlplugins`) to open the window, and `/invadvisor close` to close it: it shows the **Refresh advice** button, how old your advice is, what has been saved, and which storage you still need to open.
 
-Under **To do**, search for an item or open an action group. Each entry tells you how many you have, where to find them and why. Press **Keep** or **Stop keeping** to change your choice. For gear marked for review (or already answered), answer or change **Want this look?** with **Yes**, **No** or **Clear answer**. [Make it yours](INSTALL.md#make-it-yours) explains how answers change advice.
+Under **To do**, search for an item or open an action group. Each entry tells you how many you have, where to find them and why. Press **Keep** or **Stop keeping** to change your choice. Wherever gear asks about its look—including under **Review before deciding**, **Save for an outfit**, multi-copy entries under **Keep**, or gear already answered—answer or change **Want this look?** with **Yes**, **No** or **Clear answer**. [Make it yours](INSTALL.md#make-it-yours) explains how answers change advice.
 
 **Start here: [Install and first use](INSTALL.md).** No programming, no Python install and no terminal needed.
 
@@ -28,9 +28,10 @@ Under **To do**, search for an item or open an action group. Each entry tells yo
 
 - **Only the level-by-level crafting log counts.** A material is safe to let go when every recipe on your crafting log's level pages that needs it, directly or through other items, is done. Master, housing and dye recipes are not goals.
 - **Crafting beats selling.** If a material can only usefully become one thing and you can make it, the advice is to craft it.
-- **List rather than vendor.** Anything the market board takes is `LIST`, even if it sells for 1 gil. You may decide it is not worth a market slot.
+- **List rather than vendor.** Anything the market board takes is `LIST`, even if it sells for 1 gil, except part of a cheap stack over 99, which is `KEEP`. You may decide something else is not worth a market slot.
 - **Empty market boards are priced high.** With at most one other seller, `market` suggests 50,000 gil (or more, when the wider region pays more).
 - **Gear is kept by default.** A piece stays if it is the best you own for any of your jobs, now or at a later level.
+- **What you keep is never offered for sale.** An item, all furnishings or topsoil, or a few stacks of something: see [keep rules](advisor/README.md#keep-rules).
 - **A tie is not an upgrade.** A gearset is only said to need updating for a strictly higher item level.
 
 Every answer comes with its reason. The full rules are in [decisions/](decisions/).
@@ -47,7 +48,7 @@ Every answer comes with its reason. The full rules are in [decisions/](decisions
 | `VENDOR` | Sell it to a shop NPC; the market board will not take it. |
 | `DISCARD` | Nobody buys it. |
 | `USE` | It teaches something you have not learned. Use it. |
-| `KEEP` | Keep this gear. |
+| `KEEP` | Keep it: gear you will wear, something you or your rules keep, or a cheap stack not worth a market slot. |
 | `ARMOIRE`, `DRESSER`, `OUTFIT` | Store it in the armoire, the glamour dresser, or the dresser as part of an outfit. |
 | `EXPERT` | Hand it in to your Grand Company (expert delivery). |
 | `DESYNTH` | Desynthesise it. |

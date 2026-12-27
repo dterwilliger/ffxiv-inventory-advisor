@@ -6,7 +6,8 @@ namespace InventoryAdvisor;
 /// <summary>Root object written to state.json. Property names are serialized in camelCase.</summary>
 public sealed class StateFile
 {
-    private sealed record KeepAnswers(List<uint> Keep);
+    // Kinds and amounts are copied as written: the advisor checks their shape.
+    private sealed record KeepAnswers(List<uint> Keep, JsonElement? Kinds, JsonElement? Amounts);
 
     internal void ReadAnswers(
         JsonSerializerOptions options,
@@ -14,7 +15,10 @@ public sealed class StateFile
         string? appDataOverride = null,
         string? homeOverride = null)
     {
-        this.Keep = Read<KeepAnswers>("keep.json")?.Keep ?? [];
+        var keep = Read<KeepAnswers>("keep.json");
+        this.Keep = keep?.Keep ?? [];
+        this.KeepKinds = keep?.Kinds;
+        this.KeepAmounts = keep?.Amounts;
         var glamour = Read<LookAnswers>("glamour.json");
         this.Glamour = new LookAnswers(glamour?.Yes ?? [], glamour?.No ?? []);
 
@@ -39,6 +43,10 @@ public sealed class StateFile
     }
 
     public List<uint> Keep { get; set; } = new();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? KeepKinds { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? KeepAmounts { get; set; }
     public LookAnswers Glamour { get; set; } = new();
     public int Version { get; set; } = 1;
     public string WrittenAt { get; set; } = string.Empty;
@@ -294,6 +302,8 @@ public sealed class VerdictEntry
     public string Action { get; set; } = string.Empty;
     public string Summary { get; set; } = string.Empty;
     public ulong? MarketMin { get; set; }
+    /// <summary>Null in files from older advisors, which fall back to Action.</summary>
+    public bool? AskLook { get; set; }
 }
 
 public sealed record LookAnswers(List<uint> Yes, List<uint> No)

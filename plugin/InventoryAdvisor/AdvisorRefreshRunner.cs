@@ -70,6 +70,8 @@ internal sealed class AdvisorRefreshRunner : IDisposable
     private readonly string pythonExePath;
     private readonly string advisorScriptPath;
     private readonly TimeSpan timeout;
+    private readonly Func<TimeSpan, CancellationTokenSource> startTimeout;
+    private readonly ProcessPriorityClass childPriority;
     private readonly Action<string>? logInfo;
     private readonly Action<string>? logWarning;
     private readonly Action<Exception, string>? logError;
@@ -105,8 +107,12 @@ internal sealed class AdvisorRefreshRunner : IDisposable
         TimeSpan? timeout = null,
         Action<string>? logInfo = null,
         Action<string>? logWarning = null,
-        Action<Exception, string>? logError = null)
+        Action<Exception, string>? logError = null,
+        Func<TimeSpan, CancellationTokenSource>? startTimeout = null,
+        ProcessPriorityClass childPriority = ProcessPriorityClass.BelowNormal)
     {
+        this.startTimeout = startTimeout ?? (after => new CancellationTokenSource(after));
+        this.childPriority = childPriority;
         this.pluginDirectory = pluginDirectory;
         this.pythonExePath = pythonExePath;
         this.advisorScriptPath = advisorScriptPath;
@@ -166,19 +172,18 @@ internal sealed class AdvisorRefreshRunner : IDisposable
 
     /// <summary>
     /// Starts the packed advisor subprocess for a refresh already reserved with <see cref="TryBegin"/>.
-    /// Runs off-thread and invokes <paramref name="onFinished"/> when done.
+    /// Runs off-thread and invokes <paramref name="onFinished"/> when done. With an
+    /// <paramref name="answer"/>, the same process saves it before writing the advice.
     /// </summary>
     public Task<RefreshSnapshot> RunAfterBeginAsync(
         string statePath,
         string verdictsPath,
         bool lookUpMarketPrices,
-        Action<RefreshSnapshot>? onFinished = null)
+        Action<RefreshSnapshot>? onFinished = null,
+        ItemAnswer? answer = null)
     {
-        return Task.Run(() => this.Execute(statePath, verdictsPath, lookUpMarketPrices, onFinished));
+        return Task.Run(() => this.Execute(statePath, verdictsPath, lookUpMarketPrices, onFinished, answer));
     }
-
-    public Task SaveAnswerAfterBeginAsync(string statePath, ItemAnswer answer, Action saved) =>
-        Task.Run(() => this.Execute(statePath, string.Empty, false, null, answer, saved));
 
     internal static ProcessStartInfo BuildStartInfo(
         string pythonExePath,
@@ -201,13 +206,6 @@ internal sealed class AdvisorRefreshRunner : IDisposable
         psi.ArgumentList.Add(advisorScriptPath);
         psi.Environment["PYTHONIOENCODING"] = "utf-8";
         psi.Environment["PYTHONUTF8"] = "1";
-        if (answer is { } choice)
-        {
-            foreach (var word in choice.Arguments())
-                psi.ArgumentList.Add(word);
-            return psi;
-        }
-
         psi.ArgumentList.Add("verdicts");
         psi.ArgumentList.Add("--state");
         psi.ArgumentList.Add(statePath);
@@ -215,6 +213,13 @@ internal sealed class AdvisorRefreshRunner : IDisposable
         psi.ArgumentList.Add(verdictsPath);
         if (!lookUpMarketPrices)
             psi.ArgumentList.Add("--no-market");
+        if (answer is { } choice)
+        {
+            // Last: --answer takes every word after it.
+            psi.ArgumentList.Add("--answer");
+            foreach (var word in choice.Arguments())
+                psi.ArgumentList.Add(word);
+        }
 
         return psi;
     }
@@ -234,6 +239,9 @@ internal sealed class AdvisorRefreshRunner : IDisposable
             return (RefreshPhase.Failed, RefreshFailureKind.TimedOut, "Refresh took too long and was stopped. Try again, or untick Look up market prices.", false);
 
         var combined = $"{stderr}\n{stdout}";
+
+        if (exitCode != 0 && ContainsAny(combined, "answer not saved"))
+            return (RefreshPhase.Failed, RefreshFailureKind.Failed, "Could not save your answer. Refresh advice and try again.", false);
 
         if (exitCode == 0)
         {
@@ -302,8 +310,7 @@ internal sealed class AdvisorRefreshRunner : IDisposable
         string verdictsPath,
         bool lookUpMarketPrices,
         Action<RefreshSnapshot>? onFinished,
-        ItemAnswer? answer = null,
-        Action? saved = null)
+        ItemAnswer? answer)
     {
         if (!File.Exists(this.pythonExePath) || !File.Exists(this.advisorScriptPath))
         {
@@ -350,12 +357,20 @@ internal sealed class AdvisorRefreshRunner : IDisposable
 
             // Register the started process under gate; if Dispose ran while Start() was in flight, kill it now.
             var disposedDuringStart = false;
+            var disposeToken = CancellationToken.None;
             lock (this.gate)
             {
                 if (this.disposed)
+                {
                     disposedDuringStart = true;
+                }
                 else
+                {
                     this.activeProcess = process;
+                    // Taken here because Dispose may dispose the source at any point after this lock, and a
+                    // disposed source no longer hands out its token.
+                    disposeToken = this.disposeCts.Token;
+                }
             }
 
             if (disposedDuringStart)
@@ -367,7 +382,7 @@ internal sealed class AdvisorRefreshRunner : IDisposable
 
             try
             {
-                process.PriorityClass = ProcessPriorityClass.BelowNormal;
+                process.PriorityClass = this.childPriority;
             }
             catch
             {
@@ -377,8 +392,8 @@ internal sealed class AdvisorRefreshRunner : IDisposable
             this.logInfo?.Invoke(
                 $"Started packed advisor refresh (pid {process.Id}, market={(lookUpMarketPrices ? "on" : "off")})");
 
-            using var timeoutCts = new CancellationTokenSource(this.timeout);
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(this.disposeCts.Token, timeoutCts.Token);
+            using var timeoutCts = this.startTimeout(this.timeout);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(disposeToken, timeoutCts.Token);
 
             var stdoutTask = process.StandardOutput.ReadToEndAsync();
             var stderrTask = process.StandardError.ReadToEndAsync();
@@ -386,10 +401,12 @@ internal sealed class AdvisorRefreshRunner : IDisposable
             try
             {
                 process.WaitForExitAsync(linkedCts.Token).GetAwaiter().GetResult();
+                // When Dispose kills the child before this wait begins, the wait ends without an exception.
+                cancelled = process.ExitCode != 0 && disposeToken.IsCancellationRequested;
             }
             catch (OperationCanceledException)
             {
-                cancelled = this.disposeCts.IsCancellationRequested;
+                cancelled = disposeToken.IsCancellationRequested;
                 timedOut = !cancelled && timeoutCts.IsCancellationRequested;
                 TryKillProcessTree(process);
                 try { process.WaitForExit(2000); } catch { }
@@ -413,15 +430,6 @@ internal sealed class AdvisorRefreshRunner : IDisposable
                 this.logWarning?.Invoke(
                     $"Packed advisor refresh ended ({kind}, exit {exitCode}): {Truncate(string.IsNullOrWhiteSpace(stderr) ? stdout : stderr, 500)}");
             }
-
-            if (answer != null && phase == RefreshPhase.Succeeded)
-            {
-                // Keep the reservation until the game thread captures the updated preferences and runs verdicts.
-                saved!();
-                return this.current;
-            }
-            if (answer != null && kind == RefreshFailureKind.Failed)
-                message = "Could not save your answer. Refresh advice and try again.";
 
             RefreshSnapshot result;
             lock (this.gate)

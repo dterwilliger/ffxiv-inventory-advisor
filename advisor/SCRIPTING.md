@@ -28,10 +28,13 @@ It never touches the game. Run it in either of two ways:
 | `market` | listings to reprice and candidates to list | | `reprice`, `candidates`, `freeSlots`, `unpricedItems` |
 | `shops ITEM...` | who sells an item | | `items` |
 | `cleanup keep\|unkeep ITEM`, `cleanup keep list` | materials never to sell | `keep.json` | none |
+| `cleanup keep ITEM --stacks N [--of 99]` | keep N stacks' worth, sell the rest | `keep.json` | none |
+| `cleanup keep\|unkeep furnishings\|topsoil` | a kind never to sell | `keep.json` | none |
+| `market --keep-file PATH --answers PATH`, `coffers --keep-file PATH` | read those answers instead of your own | | |
 | `bagmess keep\|unkeep ITEM`, `bagmess keep list` | gear never to move | `keep.json` | none |
 | `bagmess glamour yes\|no\|forget\|list ITEM` | looks to keep | `glamour.json` | none |
 
-`ITEM` is an exact name, part of a name matching one item, or an item id. `keep forget ITEM` equals `unkeep ITEM`, and `keep --list` equals `keep list`.
+`ITEM` is an exact name, part of a name matching one item, or an item id. `keep forget ITEM` equals `unkeep ITEM`, and `keep --list` equals `keep list`. The file's form and what each rule covers are in [Keep rules](README.md#keep-rules). `python tools/plan_counts.py` (from a checkout) prints how good the advice is on a `state.json`, as counts with no item or character names.
 
 ## Flags and output
 
@@ -40,6 +43,7 @@ It never touches the game. Run it in either of two ways:
 - `--help` works after any command. `--version` prints the shared plugin and advisor version number and exits 0.
 - `--state` changes only the input. `verdicts.json` still goes to the plugin's folder, over the live advice, unless you name a file: `verdicts --out PATH`, or `cleanup --verdicts PATH` (`cleanup` has no `--out`).
 - `verdicts` and `cleanup --verdicts` take `--answers PATH`, the glamour answers used for gear.
+- `verdicts --answer WORDS...` saves one answer first, then writes the advice. `WORDS` is `cleanup keep|unkeep ITEM`, `bagmess keep|unkeep ITEM` or `bagmess glamour yes|no|forget ITEM`. It takes every word after it, so put it last. It uses the same `--keep-file`, `--answers` and `--cache-dir`. If the answer cannot be saved, no advice is written, stderr ends with `answer not saved` and the exit code is not 0.
 - Reports go to stdout. Errors and lookup failures go to stderr. A failed price lookup still exits 0, without prices.
 - The printed tables are for people and may change. Parse JSON.
 - `meta` holds `mode` (the command name, `table` for none) and `version`, plus `writtenAt` and `saddlebagRead` for commands that read `state.json` (`shops` does not).
@@ -90,9 +94,10 @@ Written atomically by `verdicts` (or `cleanup --verdicts`) to the plugin's folde
 }
 ```
 
-Keys are `<itemId>:nq` or `<itemId>:hq`. Read `action`; `summary` is text for people. `quantity` totals matching copies of that quality across reported locations (including market listings). `where` lists places in words; positions appear when known. Both fields can be absent on older exports. Materials withheld from sale by Keep remain visible as `KEEP` so the player can undo the choice. The `cleanup` report still separates `kept` from `groups`.
+Keys are `<itemId>:nq` or `<itemId>:hq`. Read `action`; `summary` is text for people. `quantity` totals matching copies of that quality across reported locations (including market listings). `where` lists places in words; positions appear when known. Both fields can be absent on older exports. Whatever a keep rule covers is `KEEP`, and `summary` says whether the player chose it or a rule did. When only part is kept (an amount), `action` is still `KEEP` and `summary` starts `KEEP: Keep N.` with what the rest is. The `cleanup` report still separates `kept` from `groups`.
 
 - Gear carries `bagmess`'s actions: `KEEP`, `RETRIEVE`, `STORED`, `ARMOIRE`, `DRESSER`, `OUTFIT`, `ASK`, `EXPERT`, `DESYNTH`, `LIST`, `VENDOR`, `DISCARD`.
+- Gear entries include `askLook`: `true` when any copy asks the look question or is `OUTFIT`, and `false` otherwise (including unread-armoire and `NOT CHECKED` warnings). Omitted on materials.
 - Copies of one gear item share an entry, because the game's hover does not say which copy is under the cursor. `action` is the one that loses the least; `summary` lists each when they differ.
 - When the crafting recipes, job levels or gear sets could not be checked, gear advice to get rid of a piece has `action` `ASK` and a `summary` starting `NOT CHECKED`.
 - `characterContentId` names the character the advice is for, as a string. It is left out when the snapshot has none. The plugin hides another character's advice.
@@ -100,7 +105,7 @@ Keys are `<itemId>:nq` or `<itemId>:hq`. Read `action`; `summary` is text for pe
 
 ## Files the player owns
 
-The plugin's **Keep**, **Stop keeping** and **Want this look?** buttons run the commands above with numeric IDs, then refresh. The commands themselves still only change the local answers; refresh to update the list and hover advice. Each plugin save copies answers to `state.json`, for example `"keep": [5106], "glamour": {"yes": [20002], "no": []}`. Reports choose each source separately: an explicit `--keep-file` or `--answers` path first (even if missing), otherwise the local file if present (even if empty), otherwise the snapshot. Older snapshots without answers supply none. Syncing does not write preferences back to the receiving machine.
+The plugin's **Keep**, **Stop keeping** and **Want this look?** buttons run `verdicts --answer` with one of the commands above and a numeric ID, for example `verdicts --answer cleanup keep 5106`, which saves the answer and writes the advice in one run. The commands themselves still only change the local answers; run them alone and refresh, or use `--answer`, to update the list and hover advice. Each plugin save copies answers to `state.json`, for example `"keep": [5106], "glamour": {"yes": [20002], "no": []}`. `keep.json`'s `kinds` and `amounts` are copied as `keepKinds` and `keepAmounts`. Reports choose each source separately: an explicit `--keep-file` or `--answers` path first (even if missing), otherwise the local file if present (even if empty), otherwise the snapshot. Older snapshots without answers supply none. Syncing does not write preferences back to the receiving machine.
 
 `keep.json`, `glamour.json` and `layout.json` are in `%APPDATA%\ffxiv-advisor\` on Windows and `~/.config/ffxiv-advisor/` elsewhere. On Windows, a file that exists only under `~/.config/ffxiv-advisor/` is read and written there.
 

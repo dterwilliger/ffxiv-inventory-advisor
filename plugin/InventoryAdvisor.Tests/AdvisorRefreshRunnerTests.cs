@@ -13,7 +13,24 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
 {
     private readonly string root = Directory.CreateTempSubdirectory("advisor-refresh-test-").FullName;
 
-    public void Dispose() => Directory.Delete(this.root, recursive: true);
+    public void Dispose()
+    {
+        // A killed child holds this directory as its working directory until it has fully exited, which a
+        // loaded PC can delay past the runner's own two-second wait.
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (true)
+        {
+            try
+            {
+                Directory.Delete(this.root, recursive: true);
+                return;
+            }
+            catch (IOException) when (DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(100);
+            }
+        }
+    }
 
     [Fact]
     public void BuildStartInfo_runs_hidden_and_passes_no_market_only_when_off()
@@ -64,6 +81,17 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
         Assert.Equal(RefreshPhase.Failed, outcome.Phase);
         Assert.Equal(RefreshFailureKind.NoInternet, outcome.Kind);
         Assert.Contains("internet", outcome.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ClassifyOutcome_says_an_unsaved_answer_was_not_saved()
+    {
+        // One run saves the answer and refreshes, so the message must say which of the two failed.
+        var outcome = AdvisorRefreshRunner.ClassifyOutcome(
+            1, "", "0 items match 'no such item'\nanswer not saved", false, false, true);
+
+        Assert.Equal(RefreshPhase.Failed, outcome.Phase);
+        Assert.Contains("Could not save your answer", outcome.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -170,32 +198,33 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
     [Fact]
     public async Task Runner_enforces_single_flight_and_writes_no_trigger_files()
     {
-        var python = FindPythonOrFail();
-
         var configDir = Path.Combine(this.root, "config");
         Directory.CreateDirectory(configDir);
         var statePath = Path.Combine(configDir, "state.json");
         var verdictsPath = Path.Combine(configDir, "verdicts.json");
         File.WriteAllText(statePath, "{}");
 
+        var finishPath = Path.Combine(this.root, "finish");
         var scriptPath = Path.Combine(this.root, "stub_advisor.py");
         File.WriteAllText(scriptPath,
             "import sys, time, pathlib\n"
-            + "time.sleep(0.35)\n"
+            + $"while not pathlib.Path({JsonSerializer.Serialize(finishPath)}).exists(): time.sleep(0.05)\n"
             + "out_idx = sys.argv.index('--out') + 1\n"
             + "pathlib.Path(sys.argv[out_idx]).write_text('{\"version\":1,\"verdicts\":{}}', encoding='utf-8')\n"
             + "print('Wrote 0 verdicts')\n");
 
-        using var runner = new AdvisorRefreshRunner(this.root, python, scriptPath, TimeSpan.FromSeconds(10));
+        using var runner = this.CreateRunner(scriptPath, NeverTimesOut);
         Assert.True(runner.TryBegin());
         Assert.Equal(RefreshPhase.Running, runner.Snapshot.Phase);
 
         var first = runner.RunAfterBeginAsync(statePath, verdictsPath, lookUpMarketPrices: false);
 
-        // A second start while running is refused (one at a time).
+        // A second start while running is refused (one at a time). The child runs until the finish file appears,
+        // so the first run cannot end before this check, however slowly this thread gets here.
         Assert.False(runner.TryBegin());
+        File.WriteAllText(finishPath, "");
 
-        var result = await first;
+        var result = await first.WaitAsync(ChildStartLimit);
         Assert.Equal(RefreshPhase.Succeeded, result.Phase);
         Assert.Equal(RefreshPhase.Succeeded, runner.Snapshot.Phase);
         Assert.True(File.Exists(verdictsPath));
@@ -208,8 +237,6 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
     [Fact]
     public async Task Runner_kills_process_on_timeout()
     {
-        var python = FindPythonOrFail();
-
         var statePath = Path.Combine(this.root, "state.json");
         var verdictsPath = Path.Combine(this.root, "verdicts.json");
         var pidPath = Path.Combine(this.root, "timeout.pid");
@@ -217,25 +244,49 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
 
         var scriptPath = Path.Combine(this.root, "slow_advisor.py");
         File.WriteAllText(scriptPath,
-            $"import os, time, pathlib\npathlib.Path({JsonSerializer.Serialize(pidPath)}).write_text(str(os.getpid()), encoding='utf-8')\ntime.sleep(30)\n");
+            $"import os, time, pathlib\npathlib.Path({JsonSerializer.Serialize(pidPath)}).write_text(str(os.getpid()), encoding='utf-8')\ntime.sleep(600)\n");
 
-        using var runner = new AdvisorRefreshRunner(this.root, python, scriptPath, TimeSpan.FromSeconds(2));
+        // The test fires the timeout itself, after the child has written its PID. A clock that starts with the
+        // process could kill a slow starter before that.
+        using var timeoutCts = new CancellationTokenSource();
+        using var runner = this.CreateRunner(scriptPath, _ => timeoutCts);
         Assert.True(runner.TryBegin());
-        var result = await runner.RunAfterBeginAsync(statePath, verdictsPath, lookUpMarketPrices: false);
+        var task = runner.RunAfterBeginAsync(statePath, verdictsPath, lookUpMarketPrices: false);
+        using var child = OpenStartedChild(pidPath);
 
+        await timeoutCts.CancelAsync();
+
+        var result = await task.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal(RefreshPhase.Failed, result.Phase);
         Assert.Equal(RefreshFailureKind.TimedOut, result.FailureKind);
         Assert.Equal(RefreshPhase.Failed, runner.Snapshot.Phase);
+        Assert.True(child.WaitForExit(30_000), $"Child process {child.Id} was still running after kill.");
+    }
 
-        var pid = WaitForPidFile(pidPath, TimeSpan.FromSeconds(2));
-        AssertProcessExited(pid);
+    [Fact]
+    public async Task Runner_times_out_a_run_that_outlasts_its_timeout()
+    {
+        var python = FindPythonOrFail();
+
+        var statePath = Path.Combine(this.root, "state.json");
+        var verdictsPath = Path.Combine(this.root, "verdicts.json");
+        File.WriteAllText(statePath, "{}");
+
+        var scriptPath = Path.Combine(this.root, "endless_advisor.py");
+        File.WriteAllText(scriptPath, "import time\ntime.sleep(600)\n");
+
+        using var runner = new AdvisorRefreshRunner(this.root, python, scriptPath, TimeSpan.FromSeconds(2));
+        Assert.True(runner.TryBegin());
+        var result = await runner.RunAfterBeginAsync(statePath, verdictsPath, lookUpMarketPrices: false)
+            .WaitAsync(TimeSpan.FromMinutes(2));
+
+        Assert.Equal(RefreshPhase.Failed, result.Phase);
+        Assert.Equal(RefreshFailureKind.TimedOut, result.FailureKind);
     }
 
     [Fact]
     public async Task Dispose_stops_running_refresh_promptly()
     {
-        var python = FindPythonOrFail();
-
         var statePath = Path.Combine(this.root, "state.json");
         var verdictsPath = Path.Combine(this.root, "verdicts.json");
         var pidPath = Path.Combine(this.root, "dispose.pid");
@@ -243,22 +294,68 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
 
         var scriptPath = Path.Combine(this.root, "sleep_advisor.py");
         File.WriteAllText(scriptPath,
-            $"import os, time, pathlib\npathlib.Path({JsonSerializer.Serialize(pidPath)}).write_text(str(os.getpid()), encoding='utf-8')\ntime.sleep(30)\n");
+            $"import os, time, pathlib\npathlib.Path({JsonSerializer.Serialize(pidPath)}).write_text(str(os.getpid()), encoding='utf-8')\ntime.sleep(600)\n");
 
-        var runner = new AdvisorRefreshRunner(this.root, python, scriptPath, TimeSpan.FromSeconds(30));
+        using var runner = this.CreateRunner(scriptPath, NeverTimesOut);
         Assert.True(runner.TryBegin());
         var task = runner.RunAfterBeginAsync(statePath, verdictsPath, lookUpMarketPrices: false);
 
-        // Wait until the child process has written a complete integer PID, then unload the plugin.
-        var pid = WaitForPidFile(pidPath, TimeSpan.FromSeconds(5));
+        using var child = OpenStartedChild(pidPath);
 
         runner.Dispose();
 
-        var result = await task.WaitAsync(TimeSpan.FromSeconds(5));
+        var result = await task.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal(RefreshPhase.Failed, result.Phase);
         Assert.Equal(RefreshFailureKind.Cancelled, result.FailureKind);
         Assert.False(runner.TryBegin());
-        AssertProcessExited(pid);
+        Assert.True(child.WaitForExit(30_000), $"Child process {child.Id} was still running after unload.");
+    }
+
+    [Fact]
+    public async Task Dispose_before_the_runner_waits_on_its_child_still_reports_cancelled()
+    {
+        var statePath = Path.Combine(this.root, "state.json");
+        var verdictsPath = Path.Combine(this.root, "verdicts.json");
+        File.WriteAllText(statePath, "{}");
+
+        var scriptPath = Path.Combine(this.root, "endless_advisor.py");
+        File.WriteAllText(scriptPath, "import time\ntime.sleep(600)\n");
+
+        // The runner starts its timeout after the child and before it waits on the child, so unloading from there
+        // lands in the gap that a loaded PC can stretch.
+        AdvisorRefreshRunner? runner = null;
+        runner = this.CreateRunner(scriptPath, after =>
+        {
+            runner!.Dispose();
+            return NeverTimesOut(after);
+        });
+        Assert.True(runner.TryBegin());
+        var result = await runner.RunAfterBeginAsync(statePath, verdictsPath, lookUpMarketPrices: false)
+            .WaitAsync(ChildStartLimit);
+
+        Assert.Equal(RefreshPhase.Failed, result.Phase);
+        Assert.Equal(RefreshFailureKind.Cancelled, result.FailureKind);
+    }
+
+    /// <summary>Bounds a hang; no test needs the child to be quick.</summary>
+    private static readonly TimeSpan ChildStartLimit = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Runs the child at Normal priority. At the plugin's own BelowNormal, a PC whose cores are all busy can leave
+    /// Python without a turn for longer than any sensible limit: over 100 s was measured, against under 1 s at Normal.
+    /// </summary>
+    private AdvisorRefreshRunner CreateRunner(string scriptPath, Func<TimeSpan, CancellationTokenSource> startTimeout) =>
+        new(this.root, FindPythonOrFail(), scriptPath, startTimeout: startTimeout, childPriority: ProcessPriorityClass.Normal);
+
+    private static CancellationTokenSource NeverTimesOut(TimeSpan after) => new();
+
+    private static Process OpenStartedChild(string pidPath)
+    {
+        // Opening the handle while the child is alive makes a later WaitForExit cover the whole exit, including the
+        // release of its hold on the test directory.
+        var child = Process.GetProcessById(WaitForPidFile(pidPath, ChildStartLimit));
+        _ = child.SafeHandle;
+        return child;
     }
 
     private static int WaitForPidFile(string pidPath, TimeSpan timeout)
@@ -310,18 +407,5 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
 
         Assert.Fail("Neither the packed python-runtime nor Python on PATH was found for refresh runner tests.");
         return string.Empty;
-    }
-
-    private static void AssertProcessExited(int pid)
-    {
-        try
-        {
-            using var proc = Process.GetProcessById(pid);
-            Assert.True(proc.WaitForExit(1000), $"Child process {pid} was still running after kill.");
-        }
-        catch (ArgumentException)
-        {
-            // Process no longer exists.
-        }
     }
 }

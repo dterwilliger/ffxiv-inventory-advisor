@@ -18,7 +18,7 @@ import argparse
 import json
 import sys
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -47,7 +47,7 @@ GAME_SLOTS = {"MainHand": "MainHand", "OffHand": "OffHand", "Head": "Head", "Bod
 
 DEFAULT_WINDOW = 5          # "best soon": a piece the job will wear within this many levels
 MAX_LEVEL = 100
-LEVEL_CAPS = {"BLU": 80}    # limited jobs that stop short of MAX_LEVEL
+LEVEL_CAPS = {"BLU": 80, "BST": 50}    # limited jobs that stop short of MAX_LEVEL
 FULL_SPIRITBOND = 10000     # raw SpiritbondOrCollectability for 100%
 EXPERT_RARITIES = {2: "green", 3: "blue", 7: "pink"}   # the post: pink, green or blue names
 RELIC_RARITY = 4            # purple: every relic weapon line and relic tool, their replicas, and the Eternity Ring
@@ -247,7 +247,22 @@ def ensure_gear_sheets(cache_dir: Path, refresh: bool = False, base_ready: bool 
     )
 
 
+def _gear_to_plain(data: GearData) -> dict:
+    plain = {f.name: getattr(data, f.name) for f in fields(GearData)}
+    plain["gear"] = adv.rows_of(Gear, data.gear)
+    return plain
+
+
+def _gear_from_plain(plain: dict) -> GearData:
+    return GearData(**{**plain, "gear": {k: Gear(*v) for k, v in plain["gear"].items()}})
+
+
 def load_gear(csv_dir: Path) -> GearData:
+    return adv.load_parsed(csv_dir, "gear", GEAR_SHEETS, [adv.__file__, __file__],
+                           _parse_gear, _gear_to_plain, _gear_from_plain)
+
+
+def _parse_gear(csv_dir: Path) -> GearData:
     i = adv._to_int
     b = adv._to_bool
     slots: dict[int, str] = {}
@@ -1052,16 +1067,15 @@ def match_items(data: GearData, query: str, held: set[int] | None = None) -> lis
 COLUMNS = [("item", 36), ("ilvl", 4), ("lvl", 3), ("where", 16), ("action", 7), ("why", 60)]
 
 
-def why_text(v: Verdict) -> str:
+def why_text(v: Verdict, *, base: str | None = None) -> str:
     """The reason with what has to happen first: materia steps and gearsets still using the piece."""
-    why = v.why
-    if v.side and v.action != KEEP:
-        why += "; " + "; ".join(v.side)
-    elif v.side:
-        why += "; " + "; ".join(s for s in v.side if s.startswith("convert"))
+    why = v.why if base is None else base
+    extra = list(v.side) if v.action != KEEP else [s for s in v.side if s.startswith("convert")]
     if v.gearsets and v.action != KEEP:
-        why += "; in gearset " + ", ".join(v.gearsets) + " (update it first)"
-    return why
+        extra.append("in gearset " + ", ".join(v.gearsets) + " (update it first)")
+    if not extra:
+        return why
+    return (why.rstrip(".") if base is not None else why) + "; " + "; ".join(extra)
 
 
 def _row(v: Verdict, data: GearData) -> list[str]:
@@ -1199,17 +1213,7 @@ HOVER_WHY_PLAIN = {
 
 def hover_why_text(v: Verdict) -> str:
     """Plain-word reason for verdicts.json, preserving materia steps and gearset warnings."""
-    why = HOVER_WHY_PLAIN.get(v.why, v.why)
-    extra: list[str] = []
-    if v.side and v.action != KEEP:
-        extra.extend(v.side)
-    elif v.side:
-        extra.extend(s for s in v.side if s.startswith("convert"))
-    if v.gearsets and v.action != KEEP:
-        extra.append("in gearset " + ", ".join(v.gearsets) + " (update it first)")
-    if extra:
-        why = why.rstrip(".") + "; " + "; ".join(extra)
-    return why
+    return why_text(v, base=HOVER_WHY_PLAIN.get(v.why, v.why))
 
 
 def hover_entries(verdicts: list[Verdict], data: GearData, market: dict[int, dict | None] | None,
@@ -1237,11 +1241,13 @@ def hover_entries(verdicts: list[Verdict], data: GearData, market: dict[int, dic
         if unchecked and any(v.action in DISPOSALS for v in vs):
             summary = f"NOT CHECKED ({', '.join(unchecked)}), do not get rid of it yet. {summary}"
             action = ASK if action in DISPOSALS else action
+        ask_look = any(v.why == ASK_GLAMOUR_WHY or v.action == OUTFIT for v in vs)
         first = vs[0].piece
         price = adv.summarise_market((market or {}).get(first.item_id), first.hq)[0]
         out[key] = {"itemId": first.item_id, "hq": first.hq, "name": data.gear[first.item_id].name,
                     "action": action, "summary": summary, "marketMin": price,
-                    "quantity": len(vs), "where": list(dict.fromkeys(v.piece.where for v in vs))}
+                    "quantity": len(vs), "where": list(dict.fromkeys(v.piece.where for v in vs)),
+                    "askLook": ask_look}
     return out
 
 
@@ -1471,12 +1477,13 @@ def evaluate(state: dict, *, cache_dir: Path, answers: Path | None, keep_file: P
     except Exception as e:  # step R is skipped, and the export marks disposal advice unchecked
         adv.log(f"recipe check skipped ({e})")
         needs = None
+    rules = adv.report_rules(keep_file, state)
     verdicts, updates = decide(pieces, data, job_levels_of(state), state.get("gearsets") or [],
                                report_answers(answers, state), window=window,
                                role_lookahead=role_lookahead, include_locked=include_locked,
                                recommended=state.get("recommended"), recipe_needs=needs,
                                progress=None if "progress" in (state.get("errors") or []) else state.get("progress"),
-                               kept=adv.report_keep(keep_file, state), armoire_read=armoire_complete(state))
+                               kept=rules.ids | set(rules.amounts), armoire_read=armoire_complete(state))
     scope = None
     market = None
     marketable = None

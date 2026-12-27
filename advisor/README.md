@@ -10,8 +10,8 @@ Every command has `--help`. Run them from the repo root as `python advisor/advis
 
 | Command | What it does |
 |---|---|
-| `cleanup` | One action per stack for recipe materials (food and potions only when a recipe uses them): CRAFT, LIST, VENDOR, DISCARD or USE. Grouped by who holds it, in the game's Sort order. [Details](#cleanup-mode) |
-| `cleanup keep <item>` | Never give this item a sell action. `cleanup unkeep <item>` (or `keep forget <item>`) undoes it; `cleanup keep list` shows your answers. |
+| `cleanup` | One action per stack for recipe materials (food and potions only when a recipe uses them): CRAFT, LIST, VENDOR, DISCARD or USE, or KEEP for a cheap stack over 99. Grouped by who holds it, in the game's Sort order. [Details](#cleanup-mode) |
+| `cleanup keep <item>` | Never offer this item for sale, in any command. Also a kind (`cleanup keep furnishings`, `cleanup keep topsoil`) or an amount (`cleanup keep <item> --stacks 3 --of 99`). `cleanup unkeep` (or `keep forget`) undoes each; `cleanup keep list` shows your answers. [Details](#keep-rules) |
 | `verdicts` | Export cleanup and bagmess gear verdicts atomically to `verdicts.json` in the plugin config folder for in-game hover display (#16). |
 | `plan` | The cleanup list as a numbered checklist for one session, checking bag space (venture rewards included) and depositing only where the storage layout says. Same options as `cleanup`, except `--csv`, plus `--layout` and `--ventures`. [Details](#plan-one-session-as-a-checklist) |
 | `bagmess` | One action per piece of gear, BAG MESS order. [Details](#bag-mess-what-to-do-with-each-piece-of-gear) |
@@ -21,7 +21,7 @@ Every command has `--help`. Run them from the repo root as `python advisor/advis
 | `shops <item>` | Who sells an item for gil, and what it trades for. [Details](#shops-who-sells-it-what-it-trades-for) |
 | `ventures` | Rank 1-hour procurement ventures by how many new crafting-log recipes they unlock (`--retainer Name=JOB:LEVEL`, `--kind`, `--tier`, `--top`, `--json`). |
 | `batch` | All unfinished crafting-log checkboxes craftable from current holdings (sub-crafts, craft order, pull list with screen positions, bag-space check). |
-| `market` | Reprice diff for active retainer market listings and ranked candidates to fill empty market slots (`--world`, `--region`, `--no-market`, `--fresh`, `--slots`, `--json`). [Details](#market-reprice-listings-and-fill-empty-slots) |
+| `market` | Reprice diff for active retainer market listings and ranked candidates to fill empty market slots (`--world`, `--region`, `--no-market`, `--fresh`, `--slots`, `--keep-file`, `--answers`, `--json`). [Details](#market-reprice-listings-and-fill-empty-slots) |
 | (no command) | The full per-item table: recipes that use each item, done or not, prices, verdict. [Details](#usage) |
 
 Options for `cleanup` and `plan`:
@@ -58,14 +58,36 @@ Options for `bagmess`:
 
 Options for `coffers`: `--state`, `--cache-dir`, `--refresh-static` and `--json` as for cleanup,
 `--all-jobs` to name every job on each line instead of the first three, `--world` to price coffers
-on another world or data center (default: the character's world), and `--no-market` to skip the
-price lookup.
+on another world or data center (default: the character's world), `--no-market` to skip the
+price lookup, and `--keep-file` to read another keep file.
 
 The flags of the full table (no command) are listed under [Usage](#usage).
 
 ### Your files
 
 `keep.json`, `glamour.json` and `layout.json` are yours. On Windows they are in `%APPDATA%\ffxiv-advisor\`; elsewhere in `~/.config/ffxiv-advisor/`. On Windows a file that exists only under `~/.config/ffxiv-advisor/` is still read and written there.
+
+## Keep rules
+
+`keep.json` holds three kinds of answer. What it keeps is never offered for sale by `cleanup`, `plan`,
+`market`, `coffers` or the hover line, which says why it is kept.
+
+```json
+{"keep": [5106], "kinds": ["furnishings", "topsoil"], "amounts": {"5825": {"stacks": 3, "of": 99}}}
+```
+
+| Command | Keeps |
+|---|---|
+| `cleanup keep <item>` / `bagmess keep <item>` | all of one item (`keep`) |
+| `cleanup keep furnishings` | every housing item: furnishings, fixtures, rugs, paintings (`kinds`) |
+| `cleanup keep topsoil` | every topsoil (`kinds`) |
+| `cleanup keep <item> --stacks 3 [--of 99]` | that many units; the rest may be sold (`amounts`) |
+
+An amount is filled from the largest stacks first, then bags, saddlebag, retainers. `cleanup unkeep
+<item>` removes a whole-item keep first and leaves its amount or kind in place; run again, it removes the
+amount. A file with only `keep` still loads. An older advisor that saves a keep answer drops `kinds` and
+`amounts`, so add them only once every advisor you run reads them. Gear is kept whole. The plugin copies
+all three into `state.json`, so reports run on a synced snapshot keep the same things.
 
 ## Cleanup mode
 
@@ -82,8 +104,9 @@ python advisor/advisor.py cleanup keep "Copper Ore"     # never sell this item (
 ```
 
 `verdicts.json` is `{"version": 1, "writtenAt": ..., "characterContentId": "...", "verdicts": {"<itemId>:nq|hq": {itemId, hq, name, action, summary,
-marketMin}}}`, written the same way by `verdicts` and `cleanup --verdicts`. Materials carry cleanup's action. Gear
-carries bagmess's (KEEP, RETRIEVE, ARMOIRE, DRESSER, OUTFIT, ASK, EXPERT, DESYNTH, LIST, VENDOR, DISCARD, STORED),
+marketMin, ...}}}`, written the same way by `verdicts` and `cleanup --verdicts`. Materials carry cleanup's action. Gear
+carries bagmess's (KEEP, RETRIEVE, ARMOIRE, DRESSER, OUTFIT, ASK, EXPERT, DESYNTH, LIST, VENDOR, DISCARD, STORED) plus
+`askLook` (`true` when any copy asks the look question or is OUTFIT, `false` otherwise),
 using your glamour answers (`--answers`) and keep file. The game's hover does not say which copy is under the cursor,
 so copies of one gear item share an entry: `action` is the one that loses the least, and `summary` lists each when they
 differ, a confirmed armoire or dresser copy included. When the crafting recipes, job levels or gear sets could not be
@@ -119,7 +142,8 @@ tackle (some fish only bite on one bait), every grade of Dark Matter and Glamour
 Items that teach something when used (#12 step 3, plugin 0.8.0.0): minions, mounts, Triple Triad
 cards, orchestrion rolls, emotes, hairstyles, bardings and the rest. The plugin asks the game, through
 Dalamud's IUnlockState, whether each one is learned. Already learned: it can go, with the note
-`already learned`. Not learned yet: **USE**, `not learned yet: use it to learn it`.
+`already learned`; a card nothing else takes is `VENDOR` to the Triple Triad Trader for its MGP, which
+`plan` lists as its own step. Not learned yet: **USE**, `not learned yet: use it to learn it`.
 
 The plugin also asks about every item a recipe makes from something you hold. An item that nobody can
 craft, whose recipes all make something that teaches, and one of them something you have not learned,
@@ -160,10 +184,10 @@ The output is shaped for the retainer window:
   as `outlier listing (689x world sales average 1,451)`. Listings under 10,000 gil, listings
   without sale history, and legitimately expensive items within 10x of their sales average
   are not flagged.
-- Keep answers (#41): `cleanup keep <item>` keeps an item off the sell actions, for
-  example a material you want to hold on to. They are stored in
-  `keep.json` in [your files folder](#your-files) (`--keep-file`), and the footer names what was kept.
-  Gear is kept with `bagmess keep <item>` instead (#9), in the same file.
+- Keep answers (#41): [keep rules](#keep-rules) take things off the sell actions (`--keep-file`), and the
+  footer names what was kept. Gear is kept with `bagmess keep <item>` instead (#9), in the same file.
+- A LIST row whose unit price is under 100 gil is `KEEP` when every spare stack of the item in that place
+  is over 99: a listing holds 99, and part of a cheap stack is not worth a market slot.
 - A header says how old `state.json` is, who and which world, which retainers and which
   saddlebag containers are in the dump (or `empty` when opened and empty, `not read` when
   unread), and how many recipes are completed, with a WARNING line when the file is older
@@ -296,7 +320,7 @@ and the first step that applies is its action.
 
 | Step | Action | What the tool means by it |
 |---|---|---|
-| B, Best | KEEP | Best right now is the game's own Equip Recommended Gear pick for each job (plugin 0.5.0.0; Daniel, 2026-09-29: tie into the game's systems). The game only sees the armoury chest and equipped gear, so a piece in the bags, a retainer, the armoire or the dresser counts only when our ranking puts it above the game's pick. If the game had candidates and picked nothing (a shield for a two-handed job), nothing is best in that slot. For future levels, gear the game cannot see, and jobs without a current record, our ranking follows the Gearsetter plugin's order: weapon damage, scaling gear, the job's main stat (crafters and gatherers: their three stats), Vitality, equip level, defense, item level, with HQ bonuses included (substats left out: the game ignored them in a live test). The default errs on the side of keeping (Daniel, 2026-09-27): a piece is kept if it is the best piece you own for any of your jobs at its current level or at any later level up to 100 (80 for Blue Mage). That covers current gear, every upgrade on the way up, and gear saved for later. Jobs you have not unlocked count from the level they start at (Samurai and Red Mage 50, Gunbreaker and Dancer 60, Reaper and Sage 70, Viper and Pictomancer 80, Blue Mage and Beastmaster 1), because each arrives with its own gear for that level. Ties are all kept: two different pieces with the same item level (and HQ or not) are both best, since substats decide between them; a second copy of the same item is a duplicate, not a tie. The piece also has to suit the job: crafting stats for crafters, gathering stats for gatherers, the job's main stat for combat jobs; when a job owns nothing that suits it in a slot, the piece its own gearset uses is kept anyway. Narrowing is opt-in: `--window N` looks only N levels ahead, `--role-lookahead` only up to your highest job in the same role, `--unlocked-only` ignores jobs you have not unlocked. The copy you are wearing always stays. |
+| B, Best | KEEP | Best right now is the game's own Equip Recommended Gear pick for each job (plugin 0.5.0.0; Daniel, 2026-09-29: tie into the game's systems). The game only sees the armoury chest and equipped gear, so a piece in the bags, a retainer, the armoire or the dresser counts only when our ranking puts it above the game's pick. If the game had candidates and picked nothing (a shield for a two-handed job), nothing is best in that slot. For future levels, gear the game cannot see, and jobs without a current record, our ranking follows the Gearsetter plugin's order: weapon damage, scaling gear, the job's main stat (crafters and gatherers: their three stats), Vitality, equip level, defense, item level, with HQ bonuses included (substats left out: the game ignored them in a live test). The default errs on the side of keeping (Daniel, 2026-09-27): a piece is kept if it is the best piece you own for any of your jobs at its current level or at any later level up to 100 (80 for Blue Mage, 50 for Beastmaster). That covers current gear, every upgrade on the way up, and gear saved for later. Jobs you have not unlocked count from the level they start at (Samurai and Red Mage 50, Gunbreaker and Dancer 60, Reaper and Sage 70, Viper and Pictomancer 80, Blue Mage and Beastmaster 1), because each arrives with its own gear for that level. Ties are all kept: two different pieces with the same item level (and HQ or not) are both best, since substats decide between them; a second copy of the same item is a duplicate, not a tie. The piece also has to suit the job: crafting stats for crafters, gathering stats for gatherers, the job's main stat for combat jobs; when a job owns nothing that suits it in a slot, the piece its own gearset uses is kept anyway. Narrowing is opt-in: `--window N` looks only N levels ahead, `--role-lookahead` only up to your highest job in the same role, `--unlocked-only` ignores jobs you have not unlocked. The copy you are wearing always stays. |
 | R, Recipe | KEEP | An unfinished level-by-level crafting-log recipe needs it, directly or further down (#41: a Blunt weapon for its Vintage recipe). The same check cleanup uses for OPEN. Cleanup never lists gear, so bagmess keeps these itself. Comes right after Best. |
 | K, Kept | KEEP | You keep it: `bagmess keep <item>` (#9: quest and keepsake pieces that came back as ASK on every review). It is stored by item id in the same file as `cleanup keep` (`keep.json`, `--keep-file`), so it survives every new dump. Every carried copy is KEEP, even one that Best or Recipe would keep anyway, and the piece is never listed in its group (not even with `--show-keep`): it is named once, on the `kept: ...` line at the end. A piece you are wearing stays "wearing it", and a copy in the armoire or dresser keeps its RETRIEVE or STORED verdict. `bagmess unkeep <item>` stops keeping it; `bagmess keep list` shows what you keep. |
 | A, Armoire | ARMOIRE | The armoire takes it (the `Cabinet` sheet). Only one copy goes in. Without a complete armoire read (plugin 0.9.0.0 marks one `complete`, #42) the piece is ASK, "armoire not read": a copy may already be in the armoire, and that decides between ARMOIRE and the steps below (EXPERT, DESYNTH, sell). The header gives the armoire count with the age of the read it comes from (`armoire: 148 items, seen 3 days ago`), says "not confirmed complete" for a list from an older plugin, and "no complete read yet" when there is none. Using the armoire at an inn loads it in full. |
@@ -375,6 +399,7 @@ How it decides:
   the glamour dresser. The highest item level is what the coffer would replace (for rings, the
   weaker of the best two). A job that owns the same item level or higher is never recommended:
   it is listed under "already covered" with the piece and where it is.
+  A coffer you [keep](#keep-rules) gets no job and no sale.
 - **Which job.** Of the jobs at or above the coffer's level, the one that gains the most item
   levels; the others that gain are listed after it. Jobs below the level are listed as "later".
 - **When no job gains** (criterion 3), it says what to do instead, the first that applies: keep it
@@ -413,9 +438,9 @@ market slots (3 free total): Kitaret 3 free
   [OFF  ] Kitaret: Mythril Sand x10  900 -> 499  (cheapest 400, 2nd 500)
 
 == Top listing candidates (showing 3 of 3) ==
-  [materia ] Savage Aim Materia V x2 @ Bags -> 6,999 (stack ~10,000g; cheapest 5,000, 2nd 7,000; sells for ~5,000 (cheapest listing, no recent sales))
   [material] Huge Stack Ore x90 @ Bags -> 50,000 (stack ~90g; thin board, 50,000 by the rule; only competitor 1; recent sales: none; region sales: none; sells for ~1 (cheapest listing, no recent sales))
   [material] Lonely Hide x5 @ Bags -> 50,000 (no price signal; thin board, 50,000 by the rule; no competitor; recent sales: none; region sales: none; no sales or listings, ranked last)
+  [materia ] Savage Aim Materia V x2 @ Bags -> 6,999 (stack ~10,000g; cheapest 5,000, 2nd 7,000; sells for ~5,000 (cheapest listing, no recent sales))
 ```
 
 - **The pricing rule** (the same as the SND reprice macro): same quality only (HQ against HQ),
@@ -434,11 +459,13 @@ market slots (3 free total): Kitaret 3 free
 - **Active listings** are OK, OFF (listed at another price than the rule), CHECK (your listing
   was not found on the board, so the current price is unknown) or not checked.
 - **Candidates** are unlisted, tradable stacks of 99 or less (`--allow-split` for more) that no
-  open crafting-log recipe needs, that are not kept, and are not crystals. They are ranked by
+  open crafting-log recipe needs, that are not crystals, that [keep rules](#keep-rules) do not keep and
+  that `cleanup` would not have you craft or use. Gear is offered only when `bagmess` would LIST it.
+  They are ranked seeds, materials, materia, other things, then gear. Within a kind, by
   what the stack can really fetch: the median of recent same-quality sales, else the cheapest
   real listing, capped at the rule price. A stack whose board has neither ranks after every
   priced one, whatever its 50,000 list price. Ties go to a stack already on a retainer with free
-  slots ("no move"), then materials, materia, seeds, other, gear. `--slots N` shows N
+  slots ("no move"). `--slots N` shows N
   candidates instead of one per free slot.
 - **When Universalis fails.** Batches of 8 items that get 429 or 5xx are split in half down to
   single items. An item that still fails is shown as not checked, never priced as an empty
@@ -565,7 +592,7 @@ Options:
 | `--itemfdr PATH` | parse ITEMFDR.DAT instead |
 | `--completed PATH` | completed recipe ids as JSON |
 | `--world NAME` | world or data center for prices; default is the character's world from state.json, else `Aether` |
-| `--cache-dir DIR` | where sheets and market answers live (default `~/.cache/ffxiv-advisor`) |
+| `--cache-dir DIR` | where sheets and market answers live (default `~/.cache/ffxiv-advisor`), with `static.pickle`, `gear.pickle` and `shops.pickle`, stored copies of the parsed sheets that are remade when a sheet, the game version or the advisor changes, and are safe to delete |
 | `--refresh-static` | force re-downloading the sheets (snapshot commands also refresh automatically when `gameVersion` changes; `shops` reads no snapshot and still needs `--refresh-static`) |
 | `--no-market` | skip Universalis entirely; verdicts still work offline once the sheets are cached |
 | `--only-safe` | show only SAFE rows |

@@ -146,7 +146,11 @@ public sealed class TodoItemChoicesTests : IDisposable
             lookUpMarketPrices: false,
             @"C:\plugin",
             new ItemAnswer(20001, Gear: true, AdviceChoice.ClearLook));
-        Assert.Equal([@"C:\plugin\advisor\advisor.py", "bagmess", "glamour", "forget", "20001"], psi.ArgumentList);
+        // A button press is one run that saves the answer, then writes the advice.
+        Assert.Equal(
+            [@"C:\plugin\advisor\advisor.py", "verdicts", "--state", @"C:\cfg\state.json", "--out", @"C:\cfg\verdicts.json",
+             "--no-market", "--answer", "bagmess", "glamour", "forget", "20001"],
+            psi.ArgumentList);
     }
 
     [Fact]
@@ -165,5 +169,135 @@ public sealed class TodoItemChoicesTests : IDisposable
         Assert.NotNull(state.Glamour.Yes);
         Assert.Empty(state.Glamour.Yes);
         Assert.Equal([20001u], state.Glamour.No);
+    }
+
+    [Fact]
+    public void Marked_keep_and_outfit_entries_show_yes_and_no_buttons()
+    {
+        var keepWithSpareAsk = new VerdictEntry
+        {
+            ItemId = 20010,
+            Name = "Worn Tunic",
+            Action = "KEEP",
+            Summary = "2 copies differ. KEEP 1 (Equipped): wearing it | ASK 1 (Bags): nobody buys it: choose in Inventory Advisor (Yes recommends the glamour dresser, No recommends discarding, or Keep)",
+            AskLook = true,
+        };
+        var outfit = new VerdictEntry
+        {
+            ItemId = 20011,
+            Name = "Outfit Boots",
+            Action = "OUTFIT",
+            Summary = "OUTFIT: part of Fixture Outfit, not in the dresser yet, so its feet slot is empty: you have 1 of 5 pieces; register it in the glamour dresser",
+            AskLook = true,
+        };
+        var legacyOutfit = new VerdictEntry
+        {
+            ItemId = 20012,
+            Name = "Legacy Outfit Boots",
+            Action = "OUTFIT",
+            Summary = "OUTFIT: part of Fixture Outfit: its feet slot in the dresser is empty; add it",
+            AskLook = null,
+        };
+
+        var keepView = TodoItemChoices.Describe(keepWithSpareAsk, kept: null, glamourYes: null, glamourNo: null);
+        Assert.Equal(keepWithSpareAsk.Summary, keepView.Reason);
+        Assert.True(keepView.ShowLookChoices);
+        Assert.Equal("Want this look?", keepView.LookHeading);
+        Assert.True(keepView.CanChooseYes);
+        Assert.True(keepView.CanChooseNo);
+        Assert.False(keepView.ShowClearLook);
+
+        var outfitView = TodoItemChoices.Describe(outfit, kept: null, glamourYes: null, glamourNo: null);
+        Assert.StartsWith("part of Fixture Outfit", outfitView.Reason);
+        Assert.True(outfitView.ShowLookChoices);
+        Assert.True(outfitView.CanChooseYes);
+        Assert.True(outfitView.CanChooseNo);
+        Assert.False(outfitView.ShowClearLook);
+
+        var outfitAnsweredYes = TodoItemChoices.Describe(outfit, kept: null, glamourYes: new HashSet<uint> { 20011 }, glamourNo: null);
+        Assert.True(outfitAnsweredYes.ShowLookChoices);
+        Assert.Equal("Want this look? (currently Yes)", outfitAnsweredYes.LookHeading);
+        Assert.False(outfitAnsweredYes.CanChooseYes);
+        Assert.True(outfitAnsweredYes.CanChooseNo);
+        Assert.True(outfitAnsweredYes.ShowClearLook);
+
+        var legacyOutfitView = TodoItemChoices.Describe(legacyOutfit, kept: null, glamourYes: null, glamourNo: null);
+        Assert.True(legacyOutfitView.ShowLookChoices);
+    }
+
+    [Fact]
+    public void Unmarked_ask_warnings_hide_look_buttons_unless_already_answered()
+    {
+        var unreadArmoire = new VerdictEntry
+        {
+            ItemId = 20013,
+            Name = "Artifact Helm",
+            Action = "ASK",
+            Summary = "ASK: armoire not read: use the armoire at an inn once, then press Refresh advice",
+            AskLook = false,
+        };
+        var notChecked = new VerdictEntry
+        {
+            ItemId = 20014,
+            Name = "Dungeon Gloves",
+            Action = "ASK",
+            Summary = "NOT CHECKED (gear sets), do not get rid of it yet. EXPERT: green: 250 seals",
+            AskLook = false,
+        };
+
+        Assert.False(TodoItemChoices.Describe(unreadArmoire, kept: null, glamourYes: null, glamourNo: null).ShowLookChoices);
+        Assert.False(TodoItemChoices.Describe(notChecked, kept: null, glamourYes: null, glamourNo: null).ShowLookChoices);
+
+        var answeredNotChecked = TodoItemChoices.Describe(notChecked, kept: null, glamourYes: null, glamourNo: new HashSet<uint> { 20014 });
+        Assert.True(answeredNotChecked.ShowLookChoices);
+        Assert.Equal(LookAnswer.No, answeredNotChecked.CurrentLook);
+    }
+
+    [Fact]
+    public void VerdictsFile_deserializes_askLook_when_present_or_absent()
+    {
+        const string json = """
+        {
+          "version": 1,
+          "writtenAt": "2026-12-26T20:00:00Z",
+          "verdicts": {
+            "20010:nq": { "itemId": 20010, "hq": false, "name": "Worn Tunic", "action": "KEEP", "summary": "2 copies differ.", "askLook": true },
+            "20013:nq": { "itemId": 20013, "hq": false, "name": "Artifact Helm", "action": "ASK", "summary": "ASK: armoire not read", "askLook": false },
+            "5106:nq": { "itemId": 5106, "hq": false, "name": "Copper Ore", "action": "LIST", "summary": "LIST: all done" }
+          }
+        }
+        """;
+        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true };
+        var parsed = JsonSerializer.Deserialize<VerdictsFile>(json, options);
+
+        Assert.NotNull(parsed?.Verdicts);
+        Assert.True(parsed.Verdicts["20010:nq"].AskLook);
+        Assert.False(parsed.Verdicts["20013:nq"].AskLook);
+        Assert.Null(parsed.Verdicts["5106:nq"].AskLook);
+
+        Assert.True(TodoItemChoices.Describe(parsed.Verdicts["20010:nq"], null, null, null).ShowLookChoices);
+        Assert.False(TodoItemChoices.Describe(parsed.Verdicts["20013:nq"], null, null, null).ShowLookChoices);
+        Assert.False(TodoItemChoices.Describe(parsed.Verdicts["5106:nq"], null, null, null).ShowLookChoices);
+    }
+
+    // One keep decision (TOF-59): a report run on a synced state.json needs the kinds and amounts too.
+    [Fact]
+    public void ReadAnswers_copies_keep_kinds_and_amounts_into_the_snapshot()
+    {
+        var appData = Path.Combine(this.root, "Roaming");
+        var advisorDir = Path.Combine(appData, "ffxiv-advisor");
+        Directory.CreateDirectory(advisorDir);
+        File.WriteAllText(
+            Path.Combine(advisorDir, "keep.json"),
+            """{"keep":[5106],"kinds":["topsoil"],"amounts":{"5825":{"stacks":3,"of":99}}}""");
+
+        var state = new StateFile();
+        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        state.ReadAnswers(options, (_, _) => Assert.Fail("valid keep.json should not warn"), appData, Path.Combine(this.root, "Home"));
+
+        using var written = JsonDocument.Parse(JsonSerializer.Serialize(state, options));
+        Assert.Equal(5106u, written.RootElement.GetProperty("keep")[0].GetUInt32());
+        Assert.Equal("topsoil", written.RootElement.GetProperty("keepKinds")[0].GetString());
+        Assert.Equal(3, written.RootElement.GetProperty("keepAmounts").GetProperty("5825").GetProperty("stacks").GetInt32());
     }
 }
