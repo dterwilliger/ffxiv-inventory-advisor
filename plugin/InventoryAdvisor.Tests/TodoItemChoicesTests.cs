@@ -4,8 +4,8 @@ using Xunit;
 namespace InventoryAdvisor.Tests;
 
 /// <summary>
-/// Look choices remain editable in the To do list after a player answers Yes or No,
-/// Clear answer invokes bagmess glamour forget, and plain summaries pass through unchanged.
+/// Look choices remain editable in the window after a player answers Yes or No,
+/// and Undo invokes bagmess glamour forget.
 /// </summary>
 public sealed class TodoItemChoicesTests : IDisposable
 {
@@ -26,13 +26,9 @@ public sealed class TodoItemChoicesTests : IDisposable
 
         var view = TodoItemChoices.Describe(entry, kept: null, glamourYes: null, glamourNo: null);
 
-        Assert.Equal(
-            "nobody buys it: choose in Inventory Advisor (Yes recommends the glamour dresser, No recommends discarding, or Keep)",
-            view.Reason);
         Assert.False(view.IsKept);
         Assert.Equal(LookAnswer.None, view.CurrentLook);
         Assert.True(view.ShowLookChoices);
-        Assert.Equal("Want this look?", view.LookHeading);
         Assert.True(view.CanChooseYes);
         Assert.True(view.CanChooseNo);
         Assert.False(view.ShowClearLook);
@@ -58,17 +54,14 @@ public sealed class TodoItemChoicesTests : IDisposable
         var noSet = new HashSet<uint> { 20001 };
 
         var discardView = TodoItemChoices.Describe(discardEntry, kept: null, glamourYes: null, glamourNo: noSet);
-        Assert.Equal("nobody buys it", discardView.Reason);
         Assert.True(discardView.ShowLookChoices);
         Assert.Equal(LookAnswer.No, discardView.CurrentLook);
-        Assert.Equal("Want this look? (currently No)", discardView.LookHeading);
         Assert.True(discardView.CanChooseYes);
         Assert.False(discardView.CanChooseNo);
         Assert.True(discardView.ShowClearLook);
 
         var keptView = TodoItemChoices.Describe(keptEntry, kept: new HashSet<uint> { 20001 }, glamourYes: null, glamourNo: noSet);
         Assert.True(keptView.IsKept);
-        Assert.Equal("You chose to keep this item.", keptView.Reason);
         Assert.True(keptView.ShowLookChoices);
         Assert.Equal(LookAnswer.No, keptView.CurrentLook);
         Assert.True(keptView.CanChooseYes);
@@ -93,10 +86,8 @@ public sealed class TodoItemChoicesTests : IDisposable
             glamourYes: new HashSet<uint> { 20002 },
             glamourNo: new HashSet<uint> { 20002 });
 
-        Assert.Equal("you want its look", view.Reason);
         Assert.True(view.ShowLookChoices);
         Assert.Equal(LookAnswer.Yes, view.CurrentLook);
-        Assert.Equal("Want this look? (currently Yes)", view.LookHeading);
         Assert.False(view.CanChooseYes);
         Assert.True(view.CanChooseNo);
         Assert.True(view.ShowClearLook);
@@ -200,15 +191,12 @@ public sealed class TodoItemChoicesTests : IDisposable
         };
 
         var keepView = TodoItemChoices.Describe(keepWithSpareAsk, kept: null, glamourYes: null, glamourNo: null);
-        Assert.Equal(keepWithSpareAsk.Summary, keepView.Reason);
         Assert.True(keepView.ShowLookChoices);
-        Assert.Equal("Want this look?", keepView.LookHeading);
         Assert.True(keepView.CanChooseYes);
         Assert.True(keepView.CanChooseNo);
         Assert.False(keepView.ShowClearLook);
 
         var outfitView = TodoItemChoices.Describe(outfit, kept: null, glamourYes: null, glamourNo: null);
-        Assert.StartsWith("part of Fixture Outfit", outfitView.Reason);
         Assert.True(outfitView.ShowLookChoices);
         Assert.True(outfitView.CanChooseYes);
         Assert.True(outfitView.CanChooseNo);
@@ -216,7 +204,6 @@ public sealed class TodoItemChoicesTests : IDisposable
 
         var outfitAnsweredYes = TodoItemChoices.Describe(outfit, kept: null, glamourYes: new HashSet<uint> { 20011 }, glamourNo: null);
         Assert.True(outfitAnsweredYes.ShowLookChoices);
-        Assert.Equal("Want this look? (currently Yes)", outfitAnsweredYes.LookHeading);
         Assert.False(outfitAnsweredYes.CanChooseYes);
         Assert.True(outfitAnsweredYes.CanChooseNo);
         Assert.True(outfitAnsweredYes.ShowClearLook);
@@ -278,6 +265,32 @@ public sealed class TodoItemChoicesTests : IDisposable
         Assert.True(TodoItemChoices.Describe(parsed.Verdicts["20010:nq"], null, null, null).ShowLookChoices);
         Assert.False(TodoItemChoices.Describe(parsed.Verdicts["20013:nq"], null, null, null).ShowLookChoices);
         Assert.False(TodoItemChoices.Describe(parsed.Verdicts["5106:nq"], null, null, null).ShowLookChoices);
+    }
+
+    // TOF-74, approved plan: rows list only what can leave or move, and search reaches the rest.
+    [Fact]
+    public void Search_reaches_what_the_places_leave_out()
+    {
+        const string json = """
+        {
+          "version": 1,
+          "writtenAt": "2026-12-26T20:00:00Z",
+          "verdicts": {
+            "5106:nq": { "itemId": 5106, "hq": false, "name": "Copper Ore", "action": "KEEP", "summary": "Keep: 1 recipe you have not made needs 1 of your 9.", "hoverOnly": true },
+            "5825:nq": { "itemId": 5825, "hq": false, "name": "Allagan Silver Piece", "action": "KEEP", "summary": "Keep: You chose to keep this item." }
+          }
+        }
+        """;
+        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        var entries = JsonSerializer.Deserialize<VerdictsFile>(json, options)!.Verdicts!.Values;
+
+        var place = new Place("Bags", 138,
+            [new HeldStack("Inventory1", 0, 5106, false, 9), new HeldStack("Inventory1", 1, 5825, false, 99)]);
+        var row = Places.Row(place, entries.ToDictionary(e => Places.Key(e.ItemId, e.Hq)), kept: null);
+
+        Assert.Empty(row.Safe);
+        Assert.Empty(row.Move);
+        Assert.Equal(["Copper Ore"], Places.Find(entries, "copper").Select(e => e.Name));
     }
 
     // One keep decision (TOF-59): a report run on a synced state.json needs the kinds and amounts too.

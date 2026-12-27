@@ -1,26 +1,22 @@
 # FFXIV Inventory Advisor
 
-**Your bags are full. This tells you what to do with each item, and why.**
+**Shows what is safe to remove and how full your bags are.**
 
-Install the **Inventory Advisor** plugin inside Final Fantasy XIV. It notes down what you own and what you have crafted, and includes the advisor inside the plugin—so you do not need to install Python or open a terminal to read advice or mark items to keep.
+The **Inventory Advisor** plugin for Final Fantasy XIV needs no Python install and no terminal. It only advises: it never moves, sells or discards anything.
 
-It only gives advice. It does not move, sell or throw away anything for you.
+Open your storage, press **Refresh** in the plugin window (or type `/invadvisor refresh`), then point at an item:
 
-Open your storage, press **Refresh advice** in the plugin window (or type `/invadvisor refresh`), and hover a crafting material or piece of gear in game to see its advice:
+![An illustration with made-up items: each item has a short line beside it, Safe to remove: every recipe made, Keep: your choice, or Your call: want this look?](docs/images/hover-advice.png)
 
-![A tooltip in the game inventory reading LIST: all 2 level-log recipes done, 300 gil](docs/images/hover-advice.png)
-
-In game, type `/invadvisor open` (or click **Open** on Inventory Advisor in `/xlplugins`) to open the window, and `/invadvisor close` to close it: it shows the **Refresh advice** button, how old your advice is, what has been saved, and which storage you still need to open.
-
-Under **To do**, search for an item or open an action group. Each entry tells you how many you have, where to find them and why. Press **Keep** or **Stop keeping** to change your choice. Wherever gear asks about its look—including under **Review before deciding**, **Save for an outfit**, multi-copy entries under **Keep**, or gear already answered—answer or change **Want this look?** with **Yes**, **No** or **Clear answer**. [Make it yours](INSTALL.md#make-it-yours) explains how answers change advice.
+`/invadvisor open` shows the window: one row for your bags, saddlebag and each retainer, with free slots and how many stacks are safe to remove. Open a row to see them, and press **Keep** on any you want to hold on to. Below are **Find an item**, **Your call** and **Recipes ready**.
 
 **Start here: [Install and first use](INSTALL.md).** No programming, no Python install and no terminal needed.
 
 ## Safety and privacy
 
 - **Third-party tools are against Square Enix's rules for FFXIV.** That includes XIVLauncher, Dalamud and every Dalamud plugin, this one too. Use them at your own risk. This project is not affiliated with Square Enix.
-- **Read-only by default.** The plugin reads what you own and writes it to files on your PC. Pressing **Refresh advice** runs the packed read-only advisor to write `verdicts.json`. Neither one presses buttons, moves items, sells anything or sends chat.
-- **Only a press starts a refresh.** When you answer in **To do**, press **Refresh advice** or type `/invadvisor refresh`, the packed advisor downloads two things as needed: game item data from GitHub, and—while **Look up market prices** is ticked—market prices from [Universalis](https://universalis.app/). Price requests carry item numbers and a world name, not your character's name. Untick **Look up market prices** (or pass `--no-market` in a command) to turn price lookups off. XIVLauncher and Dalamud also use the internet to install and update the plugin.
+- **Read-only by default.** The plugin reads what you own and writes it to files on your PC. Pressing **Refresh** runs the packed read-only advisor to write `verdicts.json`. Neither one presses buttons, moves items, sells anything or sends chat.
+- **Only a press starts a refresh.** When you answer in the window, press **Refresh** or type `/invadvisor refresh`, the packed advisor downloads two things as needed: game item data from GitHub, and—while **Market prices** is ticked—market prices from [Universalis](https://universalis.app/). Price requests carry item numbers and a world name, not your character's name. Untick **Market prices** (or pass `--no-market` in a command) to turn price lookups off. XIVLauncher and Dalamud also use the internet to install and update the plugin.
 - **What the files hold:** your character's name and world, your items, retainers, gil, progress and answers about what to keep and which looks you want. Look before you share one.
 - **One optional feature can act in the game.** It is for people who write their own scripts, and it is off unless you type `/invadvisor triggers on`. While on, any program that can write to the plugin's folder can make your character use objects, run commands that start with `/` and log in. It refuses the game's chat commands, such as `/say`, `/tell` and `/party`. Refresh never writes a trigger file or sends game input. Leave triggers off if you are not sure. Type `/invadvisor triggers` to check.
 
@@ -29,33 +25,26 @@ Under **To do**, search for an item or open an action group. Each entry tells yo
 - **Only the level-by-level crafting log counts.** A material is safe to let go when every recipe on your crafting log's level pages that needs it, directly or through other items, is done. Master, housing and dye recipes are not goals.
 - **Crafting beats selling.** If a material can only usefully become one thing and you can make it, the advice is to craft it.
 - **List rather than vendor.** Anything the market board takes is `LIST`, even if it sells for 1 gil, except part of a cheap stack over 99, which is `KEEP`. You may decide something else is not worth a market slot.
-- **Empty market boards are priced high.** With at most one other seller, `market` suggests 50,000 gil (or more, when the wider region pays more).
+- **A price shows only on a stack worth 10,000 gil or more.** It is the price to ask: just under the second cheapest other seller, HQ against HQ; your own listings do not count. With prices off or a failed lookup, no line shows one.
+- **Safe to remove needs proof.** Every crafting log recipe that needs the item is made, or only other recipes use it, or nothing does and it has no use of its own. Without proof the advisor leaves it to you.
+- **Empty market boards are priced high.** With at most one other seller, the price is 50,000 gil (or more, when the wider region pays more).
 - **Gear is kept by default.** A piece stays if it is the best you own for any of your jobs, now or at a later level.
 - **What you keep is never offered for sale.** An item, all furnishings or topsoil, or a few stacks of something: see [keep rules](advisor/README.md#keep-rules).
 - **A tie is not an upgrade.** A gearset is only said to need updating for a strictly higher item level.
 
-Every answer comes with its reason. The full rules are in [decisions/](decisions/).
+Every item in your bags, saddlebag, retainers and market boards gets an answer, except food and potions no recipe uses and soul crystals. The full rules are in [decisions/](decisions/).
 
 ## Words you will see
 
 | Word | Meaning |
 |---|---|
-| `SAFE` | Nothing on your crafting log still needs it. |
-| `OPEN` | A recipe you have not made yet needs it. |
-| `UNKNOWN` | The advisor does not know which recipes you have made. |
-| `CRAFT` | Turn it into something first. |
-| `LIST` | Put it on the market board. |
-| `VENDOR` | Sell it to a shop NPC; the market board will not take it. |
-| `DISCARD` | Nobody buys it. |
-| `USE` | It teaches something you have not learned. Use it. |
-| `KEEP` | Keep it: gear you will wear, something you or your rules keep, or a cheap stack not worth a market slot. |
-| `ARMOIRE`, `DRESSER`, `OUTFIT` | Store it in the armoire, the glamour dresser, or the dresser as part of an outfit. |
-| `EXPERT` | Hand it in to your Grand Company (expert delivery). |
-| `DESYNTH` | Desynthesise it. |
-| `ASK` | Nobody buys it. Say whether you want its look, or keep it. |
-| `RETRIEVE`, `STORED` | Take it out of the armoire or dresser; or leave it there. |
-| HQ | High quality. |
-| `world`, `dc`, `region` after a price | Where that price was seen: your world, your data center, or your region. |
+| **Safe to remove** | Proven that nothing needs it. |
+| **Keep** | Something needs it, or you keep it. |
+| **Your call** | No proof either way. |
+| **Store it** | It belongs in the armoire or glamour dresser. |
+| `New: press Refresh` | You picked it up after the last refresh. |
+
+The codes in terminal reports and `verdicts.json` are listed for [agents and scripts](advisor/SCRIPTING.md#action-words).
 
 **Where an item is.** In terminal reports, the `where` column can show a position, counting slots left to right, then top to bottom, in rows of five:
 

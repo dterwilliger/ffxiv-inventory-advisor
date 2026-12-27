@@ -1,8 +1,8 @@
 {
   "Author": "dterwilliger",
   "Name": "Inventory Advisor",
-  "Punchline": "Tells you what to sell, craft or keep when you hover an item.",
-  "Description": "FFXIV Inventory Advisor. Open your storage, press Refresh advice in the plugin window (or type /invadvisor refresh), and open To do or hover a crafting material or piece of gear to see what to do with it and why. Includes the advisor and its own Python runtime, so no separate install or terminal is needed. Read-only by default: nothing acts in the game, and only Refresh and answers in To do go online.",
+  "Punchline": "Shows what is safe to remove and how full your bags are.",
+  "Description": "Shows which items are safe to remove, how full your bags, saddlebag and retainers are, and which new recipes you can make. It only advises: it never moves, sells or discards anything.",
   "RepoUrl": "https://github.com/dterwilliger/ffxiv-inventory-advisor",
   "InternalName": "InventoryAdvisor",
   "AssemblyVersion": "0.8.0.0",

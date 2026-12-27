@@ -19,13 +19,13 @@ It never touches the game. Run it in either of two ways:
 |---|---|---|---|
 | (none) | every held item with its recipes and verdict | | `items` |
 | `cleanup` | one action per stack of recipe materials | | `groups`, `keeping`, `kept` |
-| `verdicts` | advice for the hover line and To do list, materials and gear | `verdicts.json` | the `verdicts.json` object itself, no `meta` |
+| `verdicts` | advice for the hover line and the plugin window, materials and gear | `verdicts.json` | the `verdicts.json` object itself, no `meta` |
 | `plan` | `cleanup` as ordered steps | | `plan` |
 | `bagmess` | one action per piece of gear | | `pieces`, `gearsetUpdates` |
 | `coffers` | which job to open each gear coffer on | | `coffers` |
 | `ventures` | ventures that unlock the most new recipes | | `ventures`, `retainers`, `openAtLevel`, `craftableNow` |
 | `batch` | every new checkbox craftable now | | `crafts`, `subcrafts`, `pulls`, `bagSpace`, `byJob` |
-| `market` | listings to reprice and candidates to list | | `reprice`, `candidates`, `freeSlots`, `unpricedItems` |
+| `market` | listings to reprice and candidates to list | | `reprice`, `candidates`, `freeSlots`, `staleListings`, `unpricedItems` |
 | `shops ITEM...` | who sells an item | | `items` |
 | `cleanup keep\|unkeep ITEM`, `cleanup keep list` | materials never to sell | `keep.json` | none |
 | `cleanup keep ITEM --stacks N [--of 99]` | keep N stacks' worth, sell the rest | `keep.json` | none |
@@ -80,7 +80,7 @@ Written atomically by `verdicts` (or `cleanup --verdicts`) to the plugin's folde
 ```json
 {
   "version": 1,
-  "advisorVersion": "0.14.0.0",
+  "advisorVersion": "0.15.0.0",
   "writtenAt": "2026-12-25T20:32:51Z",
   "snapshotWrittenAt": "2026-12-25T20:30:00Z",
   "characterContentId": "18000000000000001",
@@ -88,24 +88,63 @@ Written atomically by `verdicts` (or `cleanup --verdicts`) to the plugin's folde
     "5509:nq": {
       "itemId": 5509, "hq": false, "name": "Latex", "action": "CRAFT",
       "quantity": 4, "where": ["Bags, tab 2, slot 3"],
-      "summary": "CRAFT: 4x into Rubber (ALC 7), NEW CHECKBOX", "marketMin": null
+      "summary": "Craft: 4x into Rubber (ALC 7), new in your crafting log", "marketMin": null, "askPrice": null,
+      "line": "Keep: ready to craft", "remove": "keep",
+      "stacks": [{"container": "Inventory1", "slot": 2, "amount": 4, "decision": "keep", "at": "tab 2, 3"}]
     }
-  }
+  },
+  "recipes": [{
+    "recipeId": 170, "itemId": 5056, "name": "Bronze Ingot", "job": "ARM", "level": 1,
+    "needs": [{"item": "Copper Ore", "quantity": 2, "from": "Ironkeeper"}], "tooLow": ""
+  }],
+  "silent": ["4551:nq"]
 }
 ```
 
-Keys are `<itemId>:nq` or `<itemId>:hq`. Read `action`; `summary` is text for people. `quantity` totals matching copies of that quality across reported locations (including market listings). `where` lists places in words; positions appear when known. Both fields can be absent on older exports. Whatever a keep rule covers is `KEEP`, and `summary` says whether the player chose it or a rule did. When only part is kept (an amount), `action` is still `KEEP` and `summary` starts `KEEP: Keep N.` with what the rest is. The `cleanup` report still separates `kept` from `groups`.
+Keys are `<itemId>:nq` or `<itemId>:hq`. Read `remove` and `action`; `summary` and `line` (what the hover shows) are text for people, in words rather than codes. `quantity` totals matching copies of that quality across reported locations (including market listings). `where` lists places in words; positions appear when known. Both fields can be absent on older exports. Whatever a keep rule covers is `KEEP`, and `summary` says whether the player chose it or a rule did. When only part is kept (an amount), `action` is still `KEEP` and `summary` starts `Keep: N of them.` with what the rest is. The `cleanup` report still separates `kept` from `groups`.
 
+- `marketMin` is the cheapest listing. `askPrice` is the price per unit to list at, from the [pricing rule](README.md#market-reprice-listings-and-fill-empty-slots), for what the advice offers for sale, including the spare stacks of an item an amount rule keeps. It is `null` for anything else, with `--no-market`, and when the lookup failed; absent on older exports.
+- Every stack in bags, saddlebag, retainers and market boards has an entry, except food and potions no recipe uses and soul crystals. A material an unfinished level-log recipe needs is `KEEP`, naming the lowest such recipe and how many the whole log still takes.
+- `remove` answers whether the item can be given up: `safe` (proven that nothing needs it), `move` (kept, and a slot comes free with nothing lost), `ask` (no proof either way) or `keep`. It is the most careful of its stacks' answers.
+- `stacks` lists each copy held, as `container`, `slot`, `amount`, `decision` and, on a retainer, `retainer`. `at` is where the game shows it (absent when no display order is saved, and in the armoury). A `move` stack names where it goes in `to`: a retainer, `Saddlebag`, `armoire` or `glamour dresser`. When copies differ, each stack also has its own `line`, and you act on the stacks, not on `remove`. It is empty for what is only on a market board or only stored.
+- `anyCopy: true` says the proof covers the item itself, so any stack of it is safe, moved or not. Omitted otherwise.
+- `recipes` lists every unfinished crafting log recipe `batch` can make from what is held, with what each takes (`from` names the place to fetch it from, `make` says it is crafted on the way). `tooLow` names the Craftsmanship or Control minimum that no saved gearset for the job meets, counting gear and materia without food; it is empty otherwise.
+- An item without proof never reads `LIST`, `VENDOR`, `DISCARD`, `EXPERT` or `DESYNTH`: its `action` is `ASK`, and `summary` names the route that waits behind your answer.
+- `silent` lists the keys held that have no entry on purpose. The plugin calls any other item without an entry new.
+- `hoverOnly: true` marks an entry added so the stack has a line, with nothing to do about it. Omitted otherwise.
 - Gear carries `bagmess`'s actions: `KEEP`, `RETRIEVE`, `STORED`, `ARMOIRE`, `DRESSER`, `OUTFIT`, `ASK`, `EXPERT`, `DESYNTH`, `LIST`, `VENDOR`, `DISCARD`.
-- Gear entries include `askLook`: `true` when any copy asks the look question or is `OUTFIT`, and `false` otherwise (including unread-armoire and `NOT CHECKED` warnings). Omitted on materials.
+- Gear entries include `askLook`: `true` when any copy asks the look question or is `OUTFIT`, and `false` otherwise (including unread-armoire and unchecked warnings). Omitted on materials, except an `ASK` material, where it is `false`.
 - Copies of one gear item share an entry, because the game's hover does not say which copy is under the cursor. `action` is the one that loses the least; `summary` lists each when they differ.
-- When the crafting recipes, job levels or gear sets could not be checked, gear advice to get rid of a piece has `action` `ASK` and a `summary` starting `NOT CHECKED`.
+- When the crafting recipes, job levels or gear sets could not be checked, gear advice to get rid of a piece has `action` `ASK` and a `summary` starting `Not checked`.
 - `characterContentId` names the character the advice is for, as a string. It is left out when the snapshot has none. The plugin hides another character's advice.
 - `advisorVersion` is the advisor version that wrote the file (matching the plugin's version). `snapshotWrittenAt` is the `writtenAt` timestamp of the `state.json` snapshot the advice was computed from.
 
+## Action words
+
+Terminal reports and `verdicts.json`'s `action` use these.
+
+| Word | Meaning |
+|---|---|
+| `SAFE` | Nothing on your crafting log still needs it. |
+| `OPEN` | A recipe you have not made yet needs it. |
+| `UNKNOWN` | The advisor does not know which recipes you have made. |
+| `CRAFT` | Turn it into something first. |
+| `LIST` | Put it on the market board. |
+| `VENDOR` | Sell it to a shop NPC; the market board will not take it. |
+| `DISCARD` | Nobody buys it. |
+| `USE` | It teaches something you have not learned. Use it. |
+| `KEEP` | Keep it: a material your crafting log still needs, gear you will wear, a supply you use, something you or your rules keep, or a cheap stack not worth a market slot. |
+| `ARMOIRE`, `DRESSER`, `OUTFIT` | Store it in the armoire, the glamour dresser, or the dresser as part of an outfit. |
+| `EXPERT` | Hand it in to your Grand Company (expert delivery). |
+| `DESYNTH` | Desynthesise it. |
+| `ASK` | You decide: gear with something still open (its look, a gear set, materia in it, or nobody buys it), or an item nothing proves you can give up. |
+| `RETRIEVE`, `STORED` | Take it out of the armoire or dresser; or leave it there. |
+| HQ | High quality. |
+| `world`, `dc`, `region` after a price | Where that price was seen: your world, your data center, or your region. |
+
 ## Files the player owns
 
-The plugin's **Keep**, **Stop keeping** and **Want this look?** buttons run `verdicts --answer` with one of the commands above and a numeric ID, for example `verdicts --answer cleanup keep 5106`, which saves the answer and writes the advice in one run. The commands themselves still only change the local answers; run them alone and refresh, or use `--answer`, to update the list and hover advice. Each plugin save copies answers to `state.json`, for example `"keep": [5106], "glamour": {"yes": [20002], "no": []}`. `keep.json`'s `kinds` and `amounts` are copied as `keepKinds` and `keepAmounts`. Reports choose each source separately: an explicit `--keep-file` or `--answers` path first (even if missing), otherwise the local file if present (even if empty), otherwise the snapshot. Older snapshots without answers supply none. Syncing does not write preferences back to the receiving machine.
+The plugin's **Keep**, **Stop keeping**, **Want this look?** and **Undo** buttons run `verdicts --answer` with one of the commands above and a numeric ID, for example `verdicts --answer cleanup keep 5106`, which saves the answer and writes the advice in one run. The commands themselves still only change the local answers; run them alone and refresh, or use `--answer`, to update the window and hover advice. Each plugin save copies answers to `state.json`, for example `"keep": [5106], "glamour": {"yes": [20002], "no": []}`. `keep.json`'s `kinds` and `amounts` are copied as `keepKinds` and `keepAmounts`. Reports choose each source separately: an explicit `--keep-file` or `--answers` path first (even if missing), otherwise the local file if present (even if empty), otherwise the snapshot. Older snapshots without answers supply none. Syncing does not write preferences back to the receiving machine.
 
 `keep.json`, `glamour.json` and `layout.json` are in `%APPDATA%\ffxiv-advisor\` on Windows and `~/.config/ffxiv-advisor/` elsewhere. On Windows, a file that exists only under `~/.config/ffxiv-advisor/` is read and written there.
 

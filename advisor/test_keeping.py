@@ -107,11 +107,16 @@ def cache(tmp_path):
 
 @pytest.fixture
 def prices(monkeypatch):
-    """Universalis' aggregated answer: one cheapest listing per item."""
+    """Universalis' aggregated answer: one cheapest listing per item. Its live boards do not answer."""
     asked: dict[int, int] = {}
     monkeypatch.setattr(adv, "fetch_marketable", lambda: [r[0] for r in ta.ITEMS] + [e[0] for e in EXTRA])
     monkeypatch.setattr(adv, "fetch_aggregated", lambda scope, ids: {"results": [
         {"itemId": i, "nq": {"minListing": {"world": {"price": asked[i]}}}} for i in ids if i in asked]})
+
+    def no_live_boards(url: str, timeout: int = 60):
+        raise OSError(f"offline: {url}")
+
+    monkeypatch.setattr(adv, "http_get", no_live_boards)
     return asked
 
 
@@ -142,7 +147,10 @@ def test_market_offers_nothing_kept_and_ranks_seeds_materials_materia_then_gear(
     Order: seeds, materials, materia, gear last (2026-12-24)."""
     state = _state(tmp_path, bags=[(OLD_HELM, 1), (NEW_HELM, 1), (MATERIA, 2), (COPPER_ORE, 20), (SEEDS, 1)],
                    ironkeeper=KEPT_HAUL + [(PIECE, 99), (PIECE, 50)])
-    res = _run(["market"], state, cache, _keep_file(tmp_path, **RECORDED), tmp_path, "--no-market")
+    looks = tmp_path / "glamour.json"   # its look answered, so the old helm is nothing to ask about
+    looks.write_text('{"yes": [], "no": [100]}', encoding="utf-8")
+    res = _run(["market"], state, cache, _keep_file(tmp_path, **RECORDED), tmp_path, "--no-market",
+               "--answers", str(looks))
     offered = [(c["item"], c["quantity"]) for c in res["candidates"]]
     assert offered == [("Test Seeds", 1), ("Copper Ore", 20), ("Heavens' Eye Materia IV", 2),
                        ("Test Silver Piece", 99), ("Test Silver Piece", 50), ("Old Test Helm", 1)]
@@ -161,11 +169,11 @@ def test_verdicts_show_what_a_rule_keeps(cache, tmp_path):
                  "--no-shops", "--no-positions")["verdicts"]
     said = {int(k.split(":")[0]): (v["action"], v["summary"]) for k, v in lines.items()}
     assert said == {
-        CHART: ("KEEP", "KEEP: You chose to keep this item."),
-        COFFER: ("KEEP", "KEEP: You chose to keep this item."),
-        SOIL: ("KEEP", "KEEP: Kept by your rule: topsoil."),
-        TABLE: ("KEEP", "KEEP: Kept by your rule: furnishings."),
-        PIECE: ("KEEP", "KEEP: Keep 297. Kept by your rule: 3 stacks of 99. The other 149 are not kept."),
+        CHART: ("KEEP", "Keep: You chose to keep this item."),
+        COFFER: ("KEEP", "Keep: You chose to keep this item."),
+        SOIL: ("KEEP", "Keep: Kept by your rule: topsoil."),
+        TABLE: ("KEEP", "Keep: Kept by your rule: furnishings."),
+        PIECE: ("KEEP", "Keep: 297 of them. Kept by your rule: 3 stacks of 99. The other 149 are not kept."),
     }
     assert lines[f"{PIECE}:nq"]["quantity"] == 446
 
@@ -182,7 +190,7 @@ def test_cleanup_and_plan_sell_only_what_is_over_the_amount(cache, tmp_path):
     line = _run(["verdicts"], state, cache, keep, tmp_path, "--no-market", "--no-shops",
                 "--no-positions")["verdicts"][f"{TONIC}:nq"]
     assert line["action"] == "KEEP"
-    assert line["summary"].startswith("KEEP: Keep 3. Kept by your rule: 1 stacks of 3. The other 1: DISCARD: ")
+    assert line["summary"].startswith("Keep: 3 of them. Kept by your rule: 1 stacks of 3. The other 1: Discard: ")
 
 
 def test_a_cheap_stack_over_99_is_not_listed(cache, tmp_path, prices):

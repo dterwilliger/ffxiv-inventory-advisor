@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field, fields
@@ -24,8 +25,10 @@ from pathlib import Path
 
 try:  # package import (tests, python -m advisor.advisor)
     from advisor import advisor as adv
+    from advisor import decision
 except ImportError:  # python advisor/advisor.py puts advisor/ itself on sys.path
     import advisor as adv  # type: ignore[no-redef]
+    import decision  # type: ignore[no-redef]
 
 GEAR_SHEETS = ["Item", "Cabinet", "ClassJob", "ClassJobCategory", "EquipSlotCategory", "GCSupplyDutyReward",
                "MirageStoreSetItem"]
@@ -104,8 +107,9 @@ LEGEND = """BAG MESS, the order every piece is checked in (Banesworth, Late to t
   S  DESYNTH  desynthesise it with the crafter that repairs it.
   S  SELL     LIST it whenever the market board takes it, whatever the price; VENDOR only when it cannot
               be listed; DISCARD it when nobody will take it.
-     ASK      nobody would take it, so it would be discarded: tell the tool whether you want the look first,
-              or keep it (bagmess keep "ITEM NAME"). Also (A) a piece the armoire takes while the plugin has no
+     ASK      something is still open, so it stays until you say: its look was never answered, a gear set
+              uses it, or materia is in it. Also a piece nobody would take: tell the tool whether you want the
+              look first, or keep it (bagmess keep "ITEM NAME"). Also (A) a piece the armoire takes while the plugin has no
               complete armoire read ("armoire not read"): it may already be there, so it can't be stored or let go.
      OUTFIT   (G) part of an outfit glamour: register it in the glamour dresser with the rest of the outfit
               (pieces can be added one at a time since 7.4). glamour no "NAME" lets it go on down.
@@ -453,6 +457,7 @@ class Verdict:
     action: str
     why: str
     side: list[str] = field(default_factory=list)       # materia steps
+    gap: str = ""      # why a piece nothing needs is still ASK: "look", "gearset" or "materia"
     trace: list[tuple[str, bool, str]] = field(default_factory=list)   # (letter, applies, text)
     gearsets: list[str] = field(default_factory=list)   # gearset names that use this piece
     seals: int = 0
@@ -941,6 +946,9 @@ def outfit_flag(p: Piece, data: GearData, answers: dict[str, set[int]], register
                   f"you have {have} of {len(parts)} pieces; register it in the glamour dresser")
 
 
+OR_LIST = "or list it"
+
+
 def apply_sell(verdicts: list[Verdict], data: GearData, market: dict[int, dict | None] | None,
                marketable: set[int] | None = None) -> None:
     """Daniel, 2026-09-27 (#34): a listing always beats a vendor sale, whatever the price.
@@ -953,7 +961,7 @@ def apply_sell(verdicts: list[Verdict], data: GearData, market: dict[int, dict |
         if v.action == DESYNTH and can_list and price is not None:
             # Desynthesis stays ahead of selling (#34); the price is shown so a valuable piece can be sold instead.
             v.market = f"{price:,} {scope}"
-            v.side.append(f"or list it: market {v.market}")
+            v.side.append(f"{OR_LIST}: market {v.market}")
         if v.action:
             continue
         glamour_unasked = any(t[0] == "G" and t[2].startswith("not asked") for t in v.trace)
@@ -966,11 +974,57 @@ def apply_sell(verdicts: list[Verdict], data: GearData, market: dict[int, dict |
             v.action, v.why = KEEP, "cannot be sold or discarded"
         elif glamour_unasked:
             # Discarding cannot be undone and nobody pays for it, so the look decides (G).
-            v.action = ASK
+            v.action, v.gap = ASK, "look"
             v.why = ASK_GLAMOUR_WHY
         else:
             v.action, v.why = "DISCARD", "nobody buys it"
         v.trace.append(("S", True, f"{v.action}: {v.why}"))
+
+
+GAP_WHY = {"look": "want its look?", "gearset": "a gear set still uses it.", "materia": "materia is still in it."}
+ROUTE_WORDS = {EXPERT: "hand it in for seals", DESYNTH: "desynthesize it", "LIST": "put it on the market board",
+               "VENDOR": "sell it to a shop", "DISCARD": "discard it"}
+
+
+def hold_unproven(verdicts: list[Verdict], data: GearData) -> None:
+    """A piece leaves only when nothing about it is open (2026-12-26): no gear set uses it, its look
+    was answered or cannot be used, and no materia is in it. Otherwise it is ASK, and the reason
+    names what is open and the route that waits behind the answer."""
+    for v in verdicts:
+        if v.action not in DISPOSALS:
+            continue
+        unasked = data.gear[v.piece.item_id].glamour_ok and any(
+            step == "G" and text.startswith("not asked") for step, _, text in v.trace)
+        materia = any(step.startswith(("convert", "retrieve")) for step in v.side)
+        gap = "look" if unasked else "gearset" if v.gearsets else "materia" if materia else ""
+        if not gap:
+            continue
+        v.why = f"{GAP_WHY[gap]} If not, {ROUTE_WORDS[v.action]} ({v.why})"
+        v.action, v.gap = ASK, gap
+        v.trace.append(("S", True, f"{v.action}: {v.why}"))
+
+
+def gear_line(v: Verdict) -> tuple[str, str]:
+    """(decision, the few words hover shows) for one piece."""
+    if v.action == ASK:
+        return decision.ASK, "Your call: " + {"look": "want this look?", "gearset": "still in a gearset",
+                                              "materia": "take materia out first"}.get(v.gap, "armoire not read yet")
+    if v.action == ARMOIRE:
+        return decision.MOVE, "Store it: armoire"
+    if v.action in (DRESSER, OUTFIT):
+        return decision.MOVE, "Store it: glamour dresser"
+    if v.action in DISPOSALS:
+        return decision.SAFE, ""
+    if v.action == STORED:
+        return decision.KEEP, "Keep: stored"
+    job = re.match(r"best for ([A-Z]{3})", v.why)
+    if v.action == RETRIEVE:
+        return decision.KEEP, f"Take out: best for {job[1]}" if job else "Take out: a job needs it"
+    soon = re.match(r"best soon: ([A-Z]{3}) at (\d+)", v.why)
+    text = ("you wear it" if v.why == "wearing it" else f"best for your {job[1]}" if job
+            else f"for {soon[1]} at {soon[2]}" if soon else "your choice" if v.why == KEPT_WHY
+            else "relic" if v.why == RELIC_WHY else "a recipe needs it" if v.why.startswith("needed for") else "")
+    return decision.KEEP, f"Keep: {text}" if text else "Keep"
 
 
 def gearset_updates(pieces: list[Piece], data: GearData, levels: dict[str, int], gearsets: list[dict],
@@ -1067,10 +1121,11 @@ def match_items(data: GearData, query: str, held: set[int] | None = None) -> lis
 COLUMNS = [("item", 36), ("ilvl", 4), ("lvl", 3), ("where", 16), ("action", 7), ("why", 60)]
 
 
-def why_text(v: Verdict, *, base: str | None = None) -> str:
+def why_text(v: Verdict, *, base: str | None = None, side: list[str] | None = None) -> str:
     """The reason with what has to happen first: materia steps and gearsets still using the piece."""
     why = v.why if base is None else base
-    extra = list(v.side) if v.action != KEEP else [s for s in v.side if s.startswith("convert")]
+    side = v.side if side is None else side
+    extra = list(side) if v.action != KEEP else [s for s in side if s.startswith("convert")]
     if v.gearsets and v.action != KEEP:
         extra.append("in gearset " + ", ".join(v.gearsets) + " (update it first)")
     if not extra:
@@ -1152,8 +1207,8 @@ def format_report(verdicts: list[Verdict], updates: list[str], data: GearData, h
         out += ["  " + u for u in updates]
     retrieve = [v for v in listed if v.action == RETRIEVE]
     listed = [v for v in listed if not v.piece.stored]      # stored pieces take no slot
-    ask = [v for v in listed if v.action not in (KEEP, ARMOIRE, DRESSER, ASK) and any(
-        t[0] == "G" and t[2].startswith("not asked") for t in v.trace)]
+    ask = [v for v in listed if v.gap == "look" or (v.action not in (KEEP, ARMOIRE, DRESSER, ASK) and any(
+        t[0] == "G" and t[2].startswith("not asked") for t in v.trace))]
     counts = defaultdict(int)
     for v in listed:
         counts[v.action] += 1
@@ -1200,10 +1255,10 @@ def format_explain(verdicts: list[Verdict], data: GearData, ids: set[int]) -> st
 # action that loses the least, so a kept copy is never presented as one to destroy.
 HOVER_ORDER = [KEEP, RETRIEVE, STORED, ARMOIRE, DRESSER, OUTFIT, ASK, EXPERT, DESYNTH, "LIST", "VENDOR", "DISCARD"]
 DISPOSALS = {EXPERT, DESYNTH, "LIST", "VENDOR", "DISCARD"}
-# Plain words for verdicts.json (in-game hover tip and To do list); bagmess CLI keeps command hints for agents.
+# Plain words for verdicts.json (in-game hover tip and the plugin window); bagmess CLI keeps command hints for agents.
 HOVER_WHY_PLAIN = {
     KEPT_WHY: "You chose to keep this item.",
-    ARMOIRE_NOT_READ: "armoire not read: use the armoire at an inn once, then press Refresh advice",
+    ARMOIRE_NOT_READ: "armoire not read: use the armoire at an inn once, then press Refresh",
     ASK_GLAMOUR_WHY: (
         "nobody buys it: choose in Inventory Advisor "
         "(Yes recommends the glamour dresser, No recommends discarding, or Keep)"
@@ -1211,13 +1266,24 @@ HOVER_WHY_PLAIN = {
 }
 
 
-def hover_why_text(v: Verdict) -> str:
-    """Plain-word reason for verdicts.json, preserving materia steps and gearset warnings."""
-    return why_text(v, base=HOVER_WHY_PLAIN.get(v.why, v.why))
+def hover_why_text(v: Verdict, asking: int | None = None) -> str:
+    """Plain-word reason for verdicts.json, preserving materia steps and gearset warnings. A sale shows
+    the asking price in place of the cheapest listing bagmess's own report names."""
+    base = adv.price_words(asking) if v.action == "LIST" else HOVER_WHY_PLAIN.get(v.why, v.why)
+    price = f"at {asking:,} gil" if asking is not None else "(no price)"
+    side = [f"{OR_LIST} {price}" if s.startswith(OR_LIST) else s for s in v.side]
+    return re.sub(r"\bvendor pays (\d+)", r"a shop pays \1 gil", why_text(v, base=base, side=side))
+
+
+def sell_keys(verdicts: list[Verdict]) -> set[tuple[int, bool]]:
+    """(item id, HQ) of every piece a hover line offers for sale."""
+    return {(v.piece.item_id, v.piece.hq) for v in verdicts
+            if not v.piece.unverified and (v.action == "LIST" or any(s.startswith(OR_LIST) for s in v.side))}
 
 
 def hover_entries(verdicts: list[Verdict], data: GearData, market: dict[int, dict | None] | None,
-                  unchecked: list[str] = []) -> dict[str, dict]:
+                  unchecked: list[str] = [],
+                  prices: dict[tuple[int, bool], int] | None = None) -> dict[str, dict]:
     """verdicts.json entries for gear, keyed like cleanup's. unchecked names the keep checks that could not run:
     any advice to dispose of a piece then becomes ASK."""
     copies: dict[str, list[Verdict]] = defaultdict(list)
@@ -1229,25 +1295,51 @@ def hover_entries(verdicts: list[Verdict], data: GearData, market: dict[int, dic
         vs.sort(key=lambda v: HOVER_ORDER.index(v.action))
         lines: dict[tuple[str, str], list[str]] = defaultdict(list)
         for v in vs:
-            lines[(v.action, hover_why_text(v))].append(v.piece.where)
+            asking = (prices or {}).get((v.piece.item_id, v.piece.hq))
+            lines[(v.action, hover_why_text(v, asking))].append(v.piece.where)
         if len(lines) == 1:
             action, why = next(iter(lines))
-            summary = f"{action}: {why}"
+            summary = f"{adv.HEADINGS[action]}: {why}"
         else:
             summary = f"{len(vs)} copies differ. " + " | ".join(
-                f"{action} {len(places)} ({', '.join(dict.fromkeys(places))}): {why}"
+                f"{adv.HEADINGS[action]} {len(places)} ({', '.join(dict.fromkeys(places))}): {why}"
                 for (action, why), places in lines.items())
         action = vs[0].action
         if unchecked and any(v.action in DISPOSALS for v in vs):
-            summary = f"NOT CHECKED ({', '.join(unchecked)}), do not get rid of it yet. {summary}"
+            summary = f"Not checked ({', '.join(unchecked)}), do not get rid of it yet. {summary}"
             action = ASK if action in DISPOSALS else action
-        ask_look = any(v.why == ASK_GLAMOUR_WHY or v.action == OUTFIT for v in vs)
+        ask_look = any(v.gap == "look" or v.action == OUTFIT for v in vs)
         first = vs[0].piece
         price = adv.summarise_market((market or {}).get(first.item_id), first.hq)[0]
+        asking = (prices or {}).get((first.item_id, first.hq))
+        decided, texts, stacks = [], [], []
+        for v in vs:
+            d, text = gear_line(v)
+            if unchecked and v.action in DISPOSALS | {ASK}:
+                d, text = decision.ASK, "Not checked yet: keep it"
+            elif d == decision.SAFE:
+                average = decision.average_price((market or {}).get(first.item_id), first.hq)
+                text = decision.safe_line("job", 1, average if v.action == "LIST" else None, asking)
+            decided.append(d)
+            texts.append(text)
+            if not v.piece.stored:
+                stack = {"container": v.piece.container, "slot": v.piece.slot, "amount": 1, "decision": d}
+                if v.piece.owner:
+                    stack["retainer"] = v.piece.owner
+                if d == decision.MOVE:
+                    stack["to"] = "armoire" if v.action == ARMOIRE else "glamour dresser"
+                stacks.append(stack)
+        if decision.differ(decided):
+            text = decision.differ_line(decided)
+            for stack, why in zip(stacks, (t for v, t in zip(vs, texts) if not v.piece.stored)):
+                stack["line"] = why
+        else:
+            text = texts[0]
         out[key] = {"itemId": first.item_id, "hq": first.hq, "name": data.gear[first.item_id].name,
                     "action": action, "summary": summary, "marketMin": price,
+                    "askPrice": (prices or {}).get((first.item_id, first.hq)),
                     "quantity": len(vs), "where": list(dict.fromkeys(v.piece.where for v in vs)),
-                    "askLook": ask_look}
+                    "askLook": ask_look, "line": text, "remove": decision.combine(decided), "stacks": stacks}
     return out
 
 
@@ -1501,6 +1593,8 @@ def evaluate(state: dict, *, cache_dir: Path, answers: Path | None, keep_file: P
         ("crafting recipes", needs is None),
         ("job levels", "jobLevels" in errors or not state.get("jobLevels")),
         ("gear sets", "gearsets" in errors)) if failed]
+    if not unchecked:   # otherwise the advice already says it is not checked
+        hold_unproven(verdicts, data)
     return data, verdicts, updates, scope, market, unchecked
 
 

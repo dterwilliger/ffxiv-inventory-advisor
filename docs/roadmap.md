@@ -12,8 +12,8 @@ touches items in the game.
 
 ## What works today
 
-- The plugin saves what you own and have crafted; **Refresh advice** writes hover lines and a To do
-  list, with **Keep** and **Stop keeping** buttons.
+- The plugin saves what you own and have crafted; **Refresh** writes hover lines, and the window shows
+  each place's free and safe slots, with **Keep** and **Stop keeping** buttons.
 - `cleanup` and `plan` for materials, `bagmess` and `coffers` for gear, `batch` and `ventures` for new
   recipes, `market` for prices and what to list next, `shops` for who sells an item.
 - One keep decision behind the advice: gear `bagmess` keeps, and the items, kinds and amounts in
@@ -24,10 +24,10 @@ touches items in the game.
 Fix the advice already given, most useful first. `python tools/plan_counts.py` measures each.
 
 1. Follow the player's rules everywhere: nothing kept is offered for sale (done).
-2. An answer when you hover any item.
-3. Show the price to ask instead of the cheapest listing.
-4. Make To do list only things to do, new recipes first.
-5. Make Refresh and Keep finish within 2.5 seconds.
+2. An answer when you hover any item (done).
+3. Show the price to ask instead of the cheapest listing (done).
+4. Show places with their free and safe slots, and warn before the bags fill (done).
+5. Make Refresh and Keep finish within 2.5 seconds (done; in the game on a busy PC they take up to 7).
 
 Ideas nobody asked for: every path out of an item, unlock goals such as hairstyles and titles,
 activity stances, and a model for unclear items.

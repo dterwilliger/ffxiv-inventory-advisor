@@ -104,13 +104,17 @@ python advisor/advisor.py cleanup keep "Copper Ore"     # never sell this item (
 ```
 
 `verdicts.json` is `{"version": 1, "writtenAt": ..., "characterContentId": "...", "verdicts": {"<itemId>:nq|hq": {itemId, hq, name, action, summary,
-marketMin, ...}}}`, written the same way by `verdicts` and `cleanup --verdicts`. Materials carry cleanup's action. Gear
+marketMin, askPrice, ...}}}`, written the same way by `verdicts` and `cleanup --verdicts`. `marketMin` is the
+cheapest listing. `askPrice` is what [the pricing rule](#market-reprice-listings-and-fill-empty-slots) asks for one,
+and a sell `summary` reads `List at N gil` with it; it is null, and `summary` says `no price`, with `--no-market`, when the
+lookup failed, and for anything the advice does not offer for sale. Materials carry cleanup's action, and every
+other stack in bags, saddlebag, retainers and market boards gets one too ([what each entry holds](SCRIPTING.md#verdictsjson-output)). Gear
 carries bagmess's (KEEP, RETRIEVE, ARMOIRE, DRESSER, OUTFIT, ASK, EXPERT, DESYNTH, LIST, VENDOR, DISCARD, STORED) plus
 `askLook` (`true` when any copy asks the look question or is OUTFIT, `false` otherwise),
 using your glamour answers (`--answers`) and keep file. The game's hover does not say which copy is under the cursor,
 so copies of one gear item share an entry: `action` is the one that loses the least, and `summary` lists each when they
 differ, a confirmed armoire or dresser copy included. When the crafting recipes, job levels or gear sets could not be
-checked, advice to get rid of a piece reads `NOT CHECKED` and its `action` is ASK. `characterContentId` names the
+checked, advice to get rid of a piece reads `Not checked` and its `action` is ASK. `characterContentId` names the
 character the advice is for (left out when the snapshot has none); the plugin hides another character's advice. If the
 gear sheets cannot be had, the materials are still written and a warning says gear was left out.
 
@@ -175,7 +179,7 @@ The output is shaped for the retainer window:
   (`avg dc` in the market column) and the notes say which listing was skipped. Daniel's rule
   (2026-10-01): a troll is nine figures, and only when that is far above what the item sells
   for, because some items really do sell for nine figures. With no sale history the listing
-  stands. The price you actually list at still comes from the game's Compare prices.
+  stands. The price to list at is the hover line's and `market`'s, from the pricing rule.
 - Outlier listings: when the cheapest listing is below 100,000,000 gil, at
   least 10,000 gil (`OUTLIER_MIN`), and more than ten times the recent sale average
   (`OUTLIER_FACTOR`, preferring the listing's own scope, then `world`, `dc`, and `region`
@@ -456,8 +460,11 @@ market slots (3 free total): Kitaret 3 free
   median is the price (`by the cross-world exception`). With only 1 or 2 such sales it stays
   at 50,000 and the line says so (`region: 1 sale at 89,999, too few for the exception`). If
   that region lookup fails, the item is not priced rather than put at 50,000.
-- **Active listings** are OK, OFF (listed at another price than the rule), CHECK (your listing
-  was not found on the board, so the current price is unknown) or not checked.
+- **Active listings** are OK, OFF (listed at another price than the rule), CHECK (`state.json` holds no asking
+  price for it, so open that retainer again) or not checked. Your asking price is the one the plugin saved
+  (0.10.0.0 on), not one looked for on the public board.
+- **Free slots** are 20 less the saved listings. When the game counts fewer listings than are saved for a
+  retainer, the free slots follow the game's count and a warning names the retainer to open again.
 - **Candidates** are unlisted, tradable stacks of 99 or less (`--allow-split` for more) that no
   open crafting-log recipe needs, that are not crystals, that [keep rules](#keep-rules) do not keep and
   that `cleanup` would not have you craft or use. Gear is offered only when `bagmess` would LIST it.
@@ -467,14 +474,12 @@ market slots (3 free total): Kitaret 3 free
   priced one, whatever its 50,000 list price. Ties go to a stack already on a retainer with free
   slots ("no move"). `--slots N` shows N
   candidates instead of one per free slot.
-- **When Universalis fails.** Batches of 8 items that get 429 or 5xx are split in half down to
+- **When Universalis fails.** Batches of 50 items that get 429 or 5xx are split in half down to
   single items. An item that still fails is shown as not checked, never priced as an empty
   board, and is not cached. After 4 failed requests in a row, or one with no answer at all, the
   run stops asking and says Universalis is unavailable. Answered boards are cached for 15
   minutes (`--fresh` asks again).
 - **`--no-market`** skips Universalis: nothing is priced and the report says so.
-- Not yet: the asking price from state.json. It arrives with the retainer dump in #14; until then
-  the current price is found on the board by retainer name.
 
 ## Shops: who sells it, what it trades for
 
@@ -635,7 +640,7 @@ the same way; there is no special casing for gear, materia or crystals.
   returns 404. The loader also accepts the older three-row header layout.
 - The `RecipeNotebookList` column inside `Recipe.csv` is 0 for every row; the notebook
   page comes from the `RecipeNotebookList` sheet instead.
-- Universalis: batches of 100 ids, `User-Agent: ffxiv-inventory-advisor/0.1`, a short
+- Universalis: aggregated prices in batches of 100 ids and live boards in batches of 50, `User-Agent: ffxiv-inventory-advisor/0.1`, a short
   pause between batches, 429 retried with backoff, 404 treated as "nothing listed". A
   network failure prints a warning and the verdicts still come out without prices.
 

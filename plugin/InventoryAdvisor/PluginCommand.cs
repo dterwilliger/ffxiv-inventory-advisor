@@ -21,14 +21,13 @@ public static class PluginCommand
     public static IReadOnlyList<string> HelpLines { get; } =
     [
         "/invadvisor: save your items to state.json now.",
-        "/invadvisor open: open the status window.",
-        "/invadvisor close: close the status window.",
-        "/invadvisor refresh: save your items and refresh hover advice.",
+        "/invadvisor open: open the window.",
+        "/invadvisor close: close the window.",
+        "/invadvisor refresh: save your items and refresh advice.",
         "/invadvisor help: this list.",
         "/invadvisor recommend: ask the game's Recommended Gear for every job again.",
         "/invadvisor verdicts on|off: advice when you hover an item.",
         "/invadvisor triggers on|off: trigger files for scripts, off by default.",
-        "Status window: /invadvisor open (or /xlplugins, Inventory Advisor, Open).",
     ];
 
     public static PluginCommandAction Parse(string? arguments)

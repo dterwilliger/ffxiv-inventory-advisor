@@ -19,11 +19,15 @@
     <Compile Include="..\InventoryAdvisor\AdvisorRefreshRunner.cs" />
     <Compile Include="..\InventoryAdvisor\AdvisorWrapper.cs" />
     <Compile Include="..\InventoryAdvisor\CommandTrigger.cs" />
+    <Compile Include="..\InventoryAdvisor\PendingInteraction.cs" />
     <Compile Include="..\InventoryAdvisor\PluginCommand.cs" />
     <Compile Include="..\InventoryAdvisor\ProcessorTimes.cs" />
     <Compile Include="..\InventoryAdvisor\Models.cs" />
     <Compile Include="..\InventoryAdvisor\TodoItemChoices.cs" />
     <Compile Include="..\InventoryAdvisor\VerdictReader.cs" />
+    <Compile Include="..\InventoryAdvisor\HoverLine.cs" />
+    <Compile Include="..\InventoryAdvisor\Places.cs" />
+    <Compile Include="..\InventoryAdvisor\RowLayout.cs" />
     <Compile Include="..\InventoryAdvisor\RetainerStatusText.cs" />
     <Compile Include="..\InventoryAdvisor\RetainerMoves.cs" />
     <Compile Include="..\InventoryAdvisor\TransientOpens.cs" />

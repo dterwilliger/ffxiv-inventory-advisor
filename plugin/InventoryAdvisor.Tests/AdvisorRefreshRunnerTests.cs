@@ -92,7 +92,7 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
             1, "", "0 items match 'no such item'\nanswer not saved", false, false, true);
 
         Assert.Equal(RefreshPhase.Failed, outcome.Phase);
-        Assert.Contains("Could not save your answer", outcome.Message, StringComparison.Ordinal);
+        Assert.Contains("Answer not saved", outcome.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -123,19 +123,19 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
             true);
         Assert.Equal(RefreshPhase.Succeeded, cachedFallback.Phase);
         Assert.True(cachedFallback.HasWarning);
-        Assert.Contains("cached game data", cachedFallback.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("offline", cachedFallback.Message, StringComparison.OrdinalIgnoreCase);
 
         var marketOffline = AdvisorRefreshRunner.ClassifyOutcome(
             0, "Wrote 12 verdicts", "market lookup failed (<urlopen error [WinError 10061]>); continuing without prices", false, false, true);
         Assert.Equal(RefreshPhase.Succeeded, marketOffline.Phase);
         Assert.True(marketOffline.HasWarning);
-        Assert.Contains("market prices", marketOffline.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("without prices", marketOffline.Message, StringComparison.OrdinalIgnoreCase);
 
         var marketOffOk = AdvisorRefreshRunner.ClassifyOutcome(
             0, "Wrote 12 verdicts", "", false, false, lookUpMarketPrices: false);
         Assert.Equal(RefreshPhase.Succeeded, marketOffOk.Phase);
         Assert.False(marketOffOk.HasWarning);
-        Assert.Contains("market prices off", marketOffOk.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Refreshed.", marketOffOk.Message);
     }
 
     [Fact]
@@ -143,15 +143,8 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
     {
         Assert.Null(AdvisorRefreshRunner.FormatVersionMismatch("0.14.0.0", "0.14.0.0"));
 
-        var other = AdvisorRefreshRunner.FormatVersionMismatch("0.13.0.0", "0.14.0.0");
-        Assert.NotNull(other);
-        Assert.Contains("0.13.0.0", other);
-        Assert.Contains("0.14.0.0", other);
-
-        var older = AdvisorRefreshRunner.FormatVersionMismatch(null, "0.14.0.0");
-        Assert.NotNull(older);
-        Assert.Contains("older advisor", older);
-        Assert.Contains("0.14.0.0", older);
+        Assert.Equal("Out of date. Refresh.", AdvisorRefreshRunner.FormatVersionMismatch("0.13.0.0", "0.14.0.0"));
+        Assert.Equal("Out of date. Refresh.", AdvisorRefreshRunner.FormatVersionMismatch(null, "0.14.0.0"));
     }
 
     [Fact]
@@ -286,8 +279,8 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
     }
 
     [Theory]
-    [InlineData(5, "PC is too busy", "Look up market prices")]
-    [InlineData(60, "Look up market prices", "PC is too busy")]
+    [InlineData(5, "PC too busy", "Market prices")]
+    [InlineData(60, "Market prices", "PC too busy")]
     public async Task A_timeout_blames_a_busy_pc_only_when_its_processor_was_in_use(long idlePercent, string says, string leavesOut)
     {
         var statePath = Path.Combine(this.root, "state.json");
@@ -312,6 +305,8 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
     [Fact]
     public void ProcessorTimes_measures_this_pc_and_says_nothing_without_two_readings()
     {
+        // 25 of the 100 units that passed were idle.
+        Assert.Equal(0.75, ProcessorTimes.BusyShare(new ProcessorTimes(1_000, 5_000), new ProcessorTimes(1_025, 5_100))!.Value, 6);
         Assert.Null(ProcessorTimes.BusyShare(null, new ProcessorTimes(1, 2)));
         Assert.Null(ProcessorTimes.BusyShare(new ProcessorTimes(1, 2), new ProcessorTimes(1, 2)));
         if (!OperatingSystem.IsWindows())
@@ -323,7 +318,7 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
         var elapsed = TimeSpan.FromTicks(after!.Value.Total - before!.Value.Total);
 
         Assert.True(elapsed >= TimeSpan.FromSeconds(0.1 * Environment.ProcessorCount), $"Only {elapsed} passed over all cores.");
-        Assert.InRange(ProcessorTimes.BusyShare(before, after)!.Value, 0, 1);
+        Assert.NotNull(ProcessorTimes.BusyShare(before, after));
     }
 
     [Fact]

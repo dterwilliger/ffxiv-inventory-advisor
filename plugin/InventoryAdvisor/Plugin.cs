@@ -96,12 +96,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly CommandTrigger commandTrigger;
     private readonly ConcurrentQueue<(bool IsError, string Message)> pendingChatMessages = new();
     private volatile bool answersChanged;
+    private volatile RefreshSnapshot? refreshToAnnounce;
+    private readonly LowBagWarning lowBags = new();
+    private DateTime lastBagPollUtc = DateTime.MinValue;
+    private (DateTime AtUtc, IReadOnlyList<PlaceRow> Rows) rows = (DateTime.MinValue, []);
     private (bool LookUpMarketPrices, bool AnnounceInChat, ItemAnswer? Answer)? pendingRefresh;
     private PluginConfig config = new();
     private readonly WindowSystem windows = new("InventoryAdvisor");
     private readonly StatusWindow statusWindow;
 
-    /// <summary>The last state.json written, for the status window. Replaced whole, as the write is off-thread.</summary>
+    /// <summary>The last state.json written, for the window. Replaced whole, as the write is off-thread.</summary>
     private volatile SavedSnapshot? lastSaved;
 
     private sealed record SavedSnapshot(
@@ -203,13 +207,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         this.commandManager.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
-            HelpMessage = "Write state.json now and print what was written. "
-                        + "\"/invadvisor open\" and \"/invadvisor close\" open or close the status window. "
-                        + "\"/invadvisor refresh\" saves state.json and refreshes hover advice with the packed advisor. "
-                        + "\"/invadvisor help\" lists the commands without writing. "
-                        + "\"/invadvisor recommend\" asks the game's Recommended Gear for every class and job again. "
-                        + "\"/invadvisor triggers on|off\" turns the automation trigger files on or off (off by default). "
-                        + "\"/invadvisor verdicts on|off\" turns the hover verdict line on or off (on by default).",
+            HelpMessage = "Save your items. \"/invadvisor help\" lists the commands.",
         });
 
         this.commandManager.AddHandler(OldCommandName, new CommandInfo(this.OnCommand)
@@ -264,66 +262,59 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         var loggedIn = this.clientState.IsLoggedIn && this.objectTable.LocalPlayer != null;
         // The window reports the advice file even while the hover line is off or nobody is logged in.
-        this.verdictOverlay.Poll(DateTime.UtcNow);
+        var now = DateTime.UtcNow;
+        this.verdictOverlay.Poll(now);
 
         var contentId = loggedIn ? this.playerState.ContentId : 0;
         var saved = this.lastSaved is { } last && last.ContentId == contentId ? last : null;
-        this.stored.TryGetValue(contentId.ToString(), out var storage);
-
-        var roster = loggedIn ? this.ReadRetainerRoster() : null;
+        var another = this.verdictOverlay.IsForAnotherCharacter(contentId);
+        // Drawn every frame; the containers are read twice a second.
+        if ((now - this.rows.AtUtc).TotalSeconds >= 0.5)
+            this.rows = (now, loggedIn ? this.ReadRows(saved?.Kept, another, now) : []);
 
         return new PluginStatus(
             loggedIn,
             saved?.AtUtc,
-            saved?.Items ?? 0,
             this.verdictOverlay.State,
-            this.verdictOverlay.Count,
-            this.verdictOverlay.Groups,
+            this.verdictOverlay.Entries,
+            this.verdictOverlay.Recipes,
+            this.rows.Rows,
+            LowBagWarning.Threshold(this.RetainerCount()),
             saved?.Kept,
             saved?.GlamourYes,
             saved?.GlamourNo,
             this.verdictOverlay.WrittenAtUtc,
             this.verdictOverlay.AdvisorVersion,
             this.pluginVersion,
-            this.verdictOverlay.IsForAnotherCharacter(contentId),
+            another,
             this.refreshRunner.Snapshot,
             this.config.LookUpMarketPrices,
-            this.saddlebagRead.Observe(windowOpen: false, hasItems: false),
-            roster,
-            this.retainers.Values.Select(r => new SavedRetainerInfo(r.Name, ParseUtc(r.SeenAt))).ToList(),
-            SeenAt(storage?.Armoire is { Complete: true } armoire ? armoire : null),
-            SeenAt(storage?.GlamourDresser),
             this.config.ShowHoverVerdicts,
             this.config.EnableAutomationTriggers);
     }
 
     private bool retainerRosterErrorLogged;
 
-    /// <summary>This character's retainers as the game lists them, or null until it has loaded the list.</summary>
-    private RetainerRoster? ReadRetainerRoster()
+    /// <summary>This character's retainers in the game's order, or null until it has loaded the list.</summary>
+    private List<(string Id, string Name)>? ReadRetainerList(out int listed)
     {
+        listed = 0;
         try
         {
             var manager = RetainerManager.Instance();
             if (manager == null || !manager->IsReady)
                 return null;
 
-            var count = manager->GetRetainerCount();
-            var read = new List<SavedRetainerInfo>();
-            var toOpen = new List<string>();
-            var unlisted = false;
-            for (uint i = 0; i < count; i++)
+            listed = manager->GetRetainerCount();
+            var read = new List<(string, string)>();
+            for (uint i = 0; i < listed; i++)
             {
                 var retainer = manager->GetRetainerBySortedIndex(i);
-                if (retainer == null || retainer->RetainerId == 0)
-                    unlisted = true;
-                else if (this.retainers.TryGetValue(retainer->RetainerId.ToString(), out var saved))
-                    read.Add(new SavedRetainerInfo(retainer->NameString, ParseUtc(saved.SeenAt)));
-                else
-                    toOpen.Add(retainer->NameString);
+                if (retainer != null && retainer->RetainerId != 0)
+                    read.Add((retainer->RetainerId.ToString(), retainer->NameString));
             }
 
-            return new RetainerRoster(count, read, toOpen, unlisted);
+            return read;
         }
         catch (Exception ex)
         {
@@ -331,11 +322,156 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (!this.retainerRosterErrorLogged)
             {
                 this.retainerRosterErrorLogged = true;
-                this.log.Warning(ex, "Could not read the retainer list for the status window");
+                this.log.Warning(ex, "Could not read the retainer list for the window");
             }
 
             return null;
         }
+    }
+
+    private int RetainerCount() =>
+        this.ReadRetainerList(out var listed) is null ? this.retainers.Count : listed;
+
+    private static HeldStack Held(ItemEntry e) => new(e.Container, e.Slot, e.ItemId, e.Hq, e.Quantity);
+
+    private List<HeldStack> ReadContainers(params GameInventoryType[] containers)
+    {
+        var items = new List<ItemEntry>();
+        foreach (var container in containers)
+            this.AppendContainer(items, container);
+        return items.Select(Held).ToList();
+    }
+
+    private Place ReadBags()
+    {
+        var stacks = this.ReadContainers(
+            GameInventoryType.Inventory1, GameInventoryType.Inventory2,
+            GameInventoryType.Inventory3, GameInventoryType.Inventory4);
+        return new Place("Bags", Places.BagSlots - stacks.Count, stacks);
+    }
+
+    private List<KnownRetainer> ReadRetainers(out int? listed)
+    {
+        var list = this.ReadRetainerList(out var count);
+        listed = list is null ? null : count;
+        var open = this.retainerSession.IsRetainerOpen ? this.retainerMerger.ConfirmedRetainerId : null;
+        KnownRetainer Known(string id, string name)
+        {
+            if (!this.retainers.TryGetValue(id, out var record))
+                return new KnownRetainer(name, null, null);
+            // The open retainer is read as it is; the rest as they were when last open.
+            var items = id == open && RetainerInventoryLoaded()
+                ? this.ReadContainers(RetainerContainers)
+                : record.Items.Select(Held).ToList();
+            return new KnownRetainer(name, items, ParseUtc(record.SeenAt));
+        }
+
+        return list is null
+            ? this.retainers.Select(r => Known(r.Key, r.Value.Name)).ToList()
+            : list.Select(r => Known(r.Id, r.Name)).ToList();
+    }
+
+    private static int SlotCount(GameInventoryType container)
+    {
+        var manager = InventoryManager.Instance();
+        var found = manager == null ? null : manager->GetInventoryContainer((InventoryType)container);
+        return found == null || !found->IsLoaded ? 0 : (int)found->Size;
+    }
+
+    private IReadOnlyList<PlaceRow> ReadRows(IReadOnlySet<uint>? kept, bool another, DateTime now)
+    {
+        try
+        {
+            var places = new List<Place>
+            {
+                this.ReadBags(),
+                Places.Saddlebag(
+                    this.saddlebagRead.Observe(windowOpen: false, hasItems: false),
+                    this.ReadContainers(
+                        GameInventoryType.SaddleBag1, GameInventoryType.SaddleBag2,
+                        GameInventoryType.PremiumSaddleBag1, GameInventoryType.PremiumSaddleBag2)),
+            };
+            var retainersKnown = this.ReadRetainers(out var listed);
+            places.AddRange(Places.Retainers(listed, retainersKnown));
+
+            foreach (var (container, name) in ArmouryKinds)
+            {
+                var size = SlotCount(container);
+                var stacks = this.ReadContainers(container);
+                if (size > 0 && size - stacks.Count <= Places.ArmouryNearlyFull)
+                    places.Add(new Place($"Armoury {name}", size - stacks.Count, stacks));
+            }
+
+            this.stored.TryGetValue(this.playerState.ContentId.ToString(), out var storage);
+            if (Places.Storage("Armoire", "open it once at an inn",
+                    SeenAt(storage?.Armoire is { Complete: true } armoire ? armoire : null), now) is { } armoireRow)
+                places.Add(armoireRow);
+            if (Places.Storage("Glamour dresser", "open it once", SeenAt(storage?.GlamourDresser), now) is { } dresserRow)
+                places.Add(dresserRow);
+
+            var verdicts = this.verdictOverlay.State == AdviceState.Loaded && !another
+                ? this.verdictOverlay.Entries
+                : null;
+            return places.Select(p => Places.Row(p, verdicts, kept)).ToList();
+        }
+        catch (Exception ex)
+        {
+            if (!this.rowsErrorLogged)
+            {
+                this.rowsErrorLogged = true;
+                this.log.Warning(ex, "Could not read storage for the window");
+            }
+
+            return [];
+        }
+    }
+
+    private bool rowsErrorLogged;
+
+    private static readonly (GameInventoryType Container, string Name)[] ArmouryKinds =
+    [
+        (GameInventoryType.ArmoryMainHand, "main hand"), (GameInventoryType.ArmoryOffHand, "off hand"),
+        (GameInventoryType.ArmoryHead, "head"), (GameInventoryType.ArmoryBody, "body"),
+        (GameInventoryType.ArmoryHands, "hands"), (GameInventoryType.ArmoryLegs, "legs"),
+        (GameInventoryType.ArmoryFeets, "feet"), (GameInventoryType.ArmoryEar, "earrings"),
+        (GameInventoryType.ArmoryNeck, "necklaces"), (GameInventoryType.ArmoryWrist, "bracelets"),
+        (GameInventoryType.ArmoryRings, "rings"), (GameInventoryType.ArmorySoulCrystal, "soul crystals"),
+    ];
+
+    /// <summary>The bags as they are now, against the last advice.</summary>
+    private PlaceRow ReadBagRow()
+    {
+        var saved = this.lastSaved is { } last && last.ContentId == this.playerState.ContentId ? last : null;
+        var verdicts = this.verdictOverlay.State == AdviceState.Loaded
+                       && !this.verdictOverlay.IsForAnotherCharacter(this.playerState.ContentId)
+            ? this.verdictOverlay.Entries
+            : null;
+        return Places.Row(this.ReadBags(), verdicts, saved?.Kept);
+    }
+
+    /// <summary>The refresh result, and the line before the bags fill.</summary>
+    private void SpeakAboutBags(DateTime now)
+    {
+        var finished = this.refreshToAnnounce;
+        if (finished is null && (now - this.lastBagPollUtc).TotalSeconds < 1)
+            return;
+        this.lastBagPollUtc = now;
+        // A zone change empties the containers for a moment, which is not room.
+        if (this.condition[ConditionFlag.BetweenAreas] || SlotCount(GameInventoryType.Inventory1) == 0)
+            return;
+
+        this.verdictOverlay.Poll(now, force: finished is not null);
+        var row = this.ReadBagRow();
+        var free = row.Place.Free ?? Places.BagSlots;
+        if (finished is not null)
+        {
+            this.refreshToAnnounce = null;
+            this.chatGui.Print(
+                LowBagWarning.Refreshed(finished.HasWarning ? finished.Message : null, free, row.Safe.Count), ChatTag);
+        }
+
+        if (this.lowBags.Observe(free, this.RetainerCount(), row.Safe.Count, row.Move.Count) is { } line)
+            this.chatGui.Print(line, ChatTag);
     }
 
     private static DateTime? SeenAt(StoredRecord? record) => ParseUtc(record?.SeenAt);
@@ -369,7 +505,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return;
         }
 
-        this.verdictOverlay.Draw(hoveredItem, this.ReadHoverAnchor());
+        this.verdictOverlay.Draw(hoveredItem, this.ReadHoverAnchor(), Carries);
+    }
+
+    private static unsafe bool Carries(uint itemId, bool hq)
+    {
+        var inventory = InventoryManager.Instance();
+        return inventory != null && inventory->GetInventoryItemCount(itemId, hq) > 0;
     }
 
     private HoverAnchorInput? ReadHoverAnchor()
@@ -482,6 +624,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (!this.clientState.IsLoggedIn)
         {
             this.saddlebagRead.Reset();
+            this.lowBags.Reset();
+            this.refreshToAnnounce = null;
             this.retainerSession.Reset();
             this.pendingRetainerCloseFlushDeadlineUtc = null;
             this.retainerMerger.ForgetConfirmed();
@@ -492,8 +636,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 this.refreshRunner.CompleteWithFailure(
                     RefreshFailureKind.NoData,
                     dropped.Answer == null
-                        ? "Logged out before advice could refresh."
-                        : "Logged out before your answer could be saved.",
+                        ? "Logged out. Try again."
+                        : "Logged out: answer not saved.",
                     dropped.AnnounceInChat ? r => this.pendingChatMessages.Enqueue((true, r.Message)) : null);
             }
         }
@@ -513,6 +657,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         if (this.config.ShowHoverVerdicts)
             this.verdictOverlay.Poll(now);
+        this.SpeakAboutBags(now);
 
         if (triggersOn)
         {
@@ -833,7 +978,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     /// <summary>An interaction from interact.txt waiting to be confirmed: the game shows an
     /// Occupied condition (a Summoning Bell sets OccupiedSummoningBell) once it has gone through.</summary>
-    private (string Name, ulong ObjectId, float Distance, ulong Result, bool Fallback, DateTime DeadlineUtc)? pendingInteraction;
+    private readonly PendingInteraction pendingInteraction = new();
 
     private bool IsOccupied() =>
         this.condition[ConditionFlag.OccupiedSummoningBell] || this.condition[ConditionFlag.OccupiedInEvent]
@@ -843,41 +988,23 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Target the object first, as a click would, then interact without the line-of-sight check: since
     // Dalamud 15.0.3.7 / game 2026.10.06 the old call (no target, line of sight checked) returned
     // without opening the bell (#55). Success is logged only once the game shows it is occupied.
-    private void Interact(Dalamud.Game.ClientState.Objects.Types.IGameObject target, string name, float distance, bool fallback)
+    private void Interact(Dalamud.Game.ClientState.Objects.Types.IGameObject target, string name, float distance)
     {
         var system = FFXIVClientStructs.FFXIV.Client.Game.Control.TargetSystem.Instance();
         var obj = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)target.Address;
         system->Target = obj;
-        ulong result = 0;
-        if (fallback)
-            system->OpenObjectInteraction(obj);
-        else
-            result = system->InteractWithObject(obj, false);
-        this.pendingInteraction = (name, target.GameObjectId, distance, result, fallback, DateTime.UtcNow.AddSeconds(3));
+        this.pendingInteraction.Begin(name, distance, () => system->InteractWithObject(obj, false), DateTime.UtcNow);
     }
 
     private void CheckPendingInteraction(DateTime now)
     {
-        if (this.pendingInteraction is not { } p)
+        if (this.pendingInteraction.Check(now, this.IsOccupied()) is not { } p)
             return;
-        var how = p.Fallback ? "OpenObjectInteraction" : $"InteractWithObject returned {p.Result}";
-        if (this.IsOccupied())
-        {
-            this.pendingInteraction = null;
+        var how = $"InteractWithObject returned {p.Result}";
+        if (p.Opened)
             this.log.Information("Interacted with {Name} at {Distance:F1} yalms ({How}); the game shows it open", p.Name, p.Distance, how);
-            return;
-        }
-        if (now < p.DeadlineUtc)
-            return;
-        this.pendingInteraction = null;
-        var target = this.objectTable.FirstOrDefault(o => o != null && o.GameObjectId == p.ObjectId);
-        if (!p.Fallback && target != null)
-        {
-            this.log.Warning("interact.txt: {Name} did not open within 3 s ({How}); trying OpenObjectInteraction", p.Name, how);
-            this.Interact(target, p.Name, p.Distance, fallback: true);
-            return;
-        }
-        this.log.Warning("interact.txt: {Name} at {Distance:F1} yalms did not open within 3 s ({How}); the game refused the interaction", p.Name, p.Distance, how);
+        else
+            this.log.Warning("interact.txt: {Name} at {Distance:F1} yalms did not open within 3 s ({How}); the game refused the interaction", p.Name, p.Distance, how);
     }
 
     // Automation hooks for any script or tool driving the game (2026-09-27). Synthesized keyboard
@@ -915,7 +1042,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     var distance = System.Numerics.Vector3.Distance(target.Position, me!.Position);
                     if (!target.IsTargetable)
                         this.log.Warning("interact.txt: {Name} at {Distance:F1} yalms is not targetable right now", name, distance);
-                    this.Interact(target, name, distance, fallback: false);
+                    this.Interact(target, name, distance);
                 }
             }
             catch (Exception ex)
@@ -1000,8 +1127,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         this.log.Information("Automation triggers turned {State} with /invadvisor triggers", on ? "on" : "off");
         if (!on)
         {
-            // An interaction or login still in progress would otherwise carry on (or retry) when they are turned on again.
-            this.pendingInteraction = null;
+            // An interaction or login still in progress would otherwise carry on when they are turned on again.
+            this.pendingInteraction.Drop();
             this.pendingLogin = null;
             this.chatGui.Print("Automation trigger files are off (read-only): open_recipe.txt, interact.txt, command.txt and login.txt are ignored.", ChatTag);
             return;
@@ -1060,14 +1187,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (!this.SaveConfig())
         {
             this.config.ShowHoverVerdicts = before;
-            this.chatGui.PrintError("Could not write config.json; hover verdicts left as they were (see dalamud.log).", ChatTag);
+            this.chatGui.PrintError("Not saved; hover advice unchanged. See dalamud.log.", ChatTag);
             return;
         }
 
         this.log.Information("Hover verdicts turned {State}", on ? "on" : "off");
         this.chatGui.Print(on
-            ? "Hover verdicts are on: hovering an item with a verdict in verdicts.json shows one line beside the cursor."
-            : "Hover verdicts are off.", ChatTag);
+            ? "Hover advice is on."
+            : "Hover advice is off.", ChatTag);
     }
 
     private void SetLookUpMarketPrices(bool on)
@@ -1101,28 +1228,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (!this.clientState.IsLoggedIn || this.objectTable.LocalPlayer == null)
         {
             if (announceInChat)
-                this.chatGui.PrintError("Not logged in; log in to a character before refreshing advice.", ChatTag);
+                this.chatGui.PrintError("Log in first.", ChatTag);
             return;
         }
 
-        var lookUpMarketPrices = this.config.LookUpMarketPrices;
-        if (!this.refreshRunner.TryBegin())
-        {
-            if (announceInChat)
-                this.chatGui.Print("Advice is already refreshing.", ChatTag);
-            return;
-        }
-
-        if (announceInChat)
-        {
-            this.chatGui.Print(
-                lookUpMarketPrices
-                    ? "Saving items and refreshing advice..."
-                    : "Saving items and refreshing advice (market prices off)...",
-                ChatTag);
-        }
-
-        this.StartReservedRefresh(lookUpMarketPrices, announceInChat, answer: null);
+        if (this.refreshRunner.TryBegin())
+            this.StartReservedRefresh(this.config.LookUpMarketPrices, announceInChat, answer: null);
     }
 
     private void StartReservedRefresh(bool lookUpMarketPrices, bool announceInChat, ItemAnswer? answer)
@@ -1145,8 +1256,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 this.answersChanged = true;
             if (!announceInChat)
                 return;
-            var isError = result.Phase == RefreshPhase.Failed;
-            this.pendingChatMessages.Enqueue((isError, result.Message));
+            if (result.Phase == RefreshPhase.Failed)
+                this.pendingChatMessages.Enqueue((true, result.Message));
+            else
+                this.refreshToAnnounce = result;   // the counts are read on the framework thread
         }
 
         this.WriteState(announce: false, onCompleted: saved =>
@@ -1156,8 +1269,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 this.refreshRunner.CompleteWithFailure(
                     RefreshFailureKind.NoData,
                     answer == null
-                        ? "Could not save your items to state.json. See dalamud.log for details."
-                        : "Could not save your items to state.json, so your answer was not saved. See dalamud.log for details.",
+                        ? "Could not save your items. See dalamud.log."
+                        : "Answer not saved. See dalamud.log.",
                     OnFinished);
                 return;
             }
@@ -1171,7 +1284,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var action = PluginCommand.Parse(arguments);
         if (!PluginCommand.WorksWhileLoggedOut(action) && (!this.clientState.IsLoggedIn || this.objectTable.LocalPlayer == null))
         {
-            this.chatGui.PrintError("Not logged in; nothing written.", ChatTag);
+            this.chatGui.PrintError("Log in first.", ChatTag);
             return;
         }
 
@@ -1197,7 +1310,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             case PluginCommandAction.VerdictsStatus:
             {
                 var status = this.config.ShowHoverVerdicts ? "on (default)" : "off";
-                this.chatGui.Print($"Hover verdicts are {status}. Use \"/invadvisor verdicts on\" or \"/invadvisor verdicts off\".", ChatTag);
+                this.chatGui.Print($"Hover advice is {status}. \"/invadvisor verdicts on|off\" changes it.", ChatTag);
                 return;
             }
             case PluginCommandAction.TriggersOn:
@@ -1219,8 +1332,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             {
                 var count = this.QueueRecommendations(announce: true);
                 this.chatGui.Print(count > 0
-                    ? $"Asking the game's Recommended Gear for {count} classes and jobs; state.json follows when done."
-                    : "Recommended Gear is already being collected.", ChatTag);
+                    ? "Checking Recommended Gear."
+                    : "Already checking Recommended Gear.", ChatTag);
                 return;
             }
             case PluginCommandAction.WriteState:
@@ -1432,7 +1545,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
                 this.log.Information("Wrote {Path}: {Summary}", this.statePath, summary);
                 if (announce)
-                    this.chatGui.Print($"Wrote state.json: {summary}.", ChatTag);
+                    this.chatGui.Print("Items saved.", ChatTag);
             }
             catch (Exception ex)
             {

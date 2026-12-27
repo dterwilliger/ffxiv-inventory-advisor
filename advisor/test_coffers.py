@@ -126,8 +126,8 @@ def test_a_job_below_the_level_means_keep_it():
 def test_a_tradable_coffer_nobody_needs_is_sold_unopened():
     data = make_data(gear(1, "Rapier", 400, 70, RDM))
     a = cf.advise(coffer(jobs=RDM), HELD, [piece(0, 1)], data, {"RDM": 75})
-    assert a.instead == "sell it unopened on the market board (it can be traded)"
-    assert "NO JOB GAINS: 1 jobs already have as good or better. Instead: sell it" in cf.format_advice(a, data)[1]
+    assert a.instead == "your call: sell it unopened on the market board (it can be traded)"
+    assert "NO JOB GAINS: 1 jobs already have as good or better. Instead: your call: sell it" in cf.format_advice(a, data)[1]
 
 
 def test_an_untradable_coffer_falls_back_to_desynth_vendor_or_keep():
@@ -147,7 +147,7 @@ def test_a_look_only_coffer_says_so():
     data.primary_stat["BLU"] = 4
     a = cf.advise(coffer(ilvl=1, level=1, jobs=frozenset({"BLU"}), contents={"BLU": 10}), HELD, [], data, {"BLU": 50})
     assert a.best is None and a.glamour == ["BLU"]
-    assert a.instead == "sell it unopened on the market board (it can be traded), or open it on the job whose look you want"
+    assert a.instead == "your call: sell it unopened on the market board (it can be traded), or open it on the job whose look you want"
     assert "its pieces are only a look" in cf.format_advice(a, data)[1]
 
 
@@ -284,7 +284,7 @@ def test_a_sell_unopened_line_carries_the_price():
     a = cf.advise(coffer(jobs=RDM), cf.Held(item_id=900, where="Bags", quantity=2), [piece(0, 1)], data, {"RDM": 75})
     a.price = "lowest listing 3,079,855 gil on Gilgamesh, 12 min old"
     line = cf.format_advice(a, data)[1]
-    assert line.endswith("Instead: sell it unopened on the market board (it can be traded). "
+    assert line.endswith("Instead: your call: sell it unopened on the market board (it can be traded). "
                          "Market price each: lowest listing 3,079,855 gil on Gilgamesh, 12 min old")
     a.price = ""
     assert cf.format_advice(a, data)[1].endswith("Market price each: not looked up (--no-market)")

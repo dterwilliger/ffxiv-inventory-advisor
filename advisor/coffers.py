@@ -237,7 +237,7 @@ def instead(coffer: Coffer, data: bm.GearData, later: list[Option], look: bool =
         o = later[0]
         return f"keep it for {o.job} ({o.level} now): an upgrade once {o.job} reaches level {coffer.level}"
     if not coffer.untradable:
-        return ("sell it unopened on the market board (it can be traded)"
+        return ("your call: sell it unopened on the market board (it can be traded)"
                 + (", or open it on the job whose look you want" if look else ""))
     if look:
         return "open it on the job whose look you want, or keep it"
@@ -251,7 +251,7 @@ def instead(coffer: Coffer, data: bm.GearData, later: list[Option], look: bool =
     return "keep it, or open it for the look (glamour dresser): nobody buys it"
 
 
-SELL_UNOPENED = "sell it unopened on the market board"
+SELL_UNOPENED = "your call: sell it unopened on the market board"
 KEPT_COFFER = "keep it: you keep this item (cleanup keep list)"
 WIDER = {"dc": "the data center", "region": "the region"}   # where a price comes from when the world has none
 

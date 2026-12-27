@@ -34,7 +34,7 @@ import time
 import urllib.error
 import urllib.request
 import zlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
 from operator import attrgetter
@@ -42,9 +42,11 @@ from pathlib import Path
 from typing import Callable, Container, Iterable
 
 try:  # package import (tests, python -m advisor.advisor)
+    from advisor import decision
     from advisor.layout import DEFAULT_LAYOUT, SEED_LAYOUT, LayoutError, appdata_dir, load_layout, user_file
 except ImportError:  # python advisor/advisor.py puts advisor/ itself on sys.path
     from layout import DEFAULT_LAYOUT, SEED_LAYOUT, LayoutError, appdata_dir, load_layout, user_file  # type: ignore[no-redef]
+    import decision  # type: ignore[no-redef]
 
 def _load_version() -> str:
     """Single version number shared with InventoryAdvisor.csproj (or InventoryAdvisor.json when packed)."""
@@ -278,6 +280,7 @@ class Item:
     equip_slot: int = 0    # Item.EquipSlotCategory: anything above 0 can be worn (gear belongs to bagmess, #41)
     price_mid: int = 0     # Item.PriceMid: what a gil vendor charges for it (#12)
     item_action: int = 0   # Item.ItemAction: what using it does; for a card, which card it is
+    stack_size: int = 999
 
 
 @dataclass
@@ -618,6 +621,7 @@ def _parse_static(csv_dir: Path) -> StaticData:
             equip_slot=_to_int(r.get("EquipSlotCategory", "0")),
             price_mid=_to_int(r.get("PriceMid", "0")),
             item_action=_to_int(r.get("ItemAction", "0")),
+            stack_size=_to_int(r.get("StackSize", "999"), 999),
         )
 
     recipes: dict[int, Recipe] = {}
@@ -672,6 +676,7 @@ class Entry:
     owner: str = ""     # "" for the player, retainer name otherwise
     slot: int = -1      # memory slot within the container, -1 when unknown
     owner_id: int = 0   # retainer id for retainer containers, 0 for the player
+    price: int | None = None   # asking price per unit, market listings only
 
     @property
     def where(self) -> str:
@@ -752,6 +757,7 @@ def _entries_from_list(rows: Iterable[dict], owner: str = "", owner_id: int = 0)
             owner=owner,
             slot=_to_int(str(row.get("slot", -1)), -1),
             owner_id=owner_id,
+            price=_to_int(str(row.get("price") or 0)) or None,
         ))
     return out
 
@@ -1054,6 +1060,61 @@ def in_cleanup(data: StaticData, row: dict, also: Container[int] | None = None, 
 # Analysis
 # --------------------------------------------------------------------------
 
+def log_needs(data: StaticData, completed: set[int],
+              all_recipes: bool = False) -> dict[int, tuple[int, list[int]]]:
+    """Item -> (how many the unfinished crafting log still takes, the open level recipes that take it),
+    for one craft of each of those recipes. Steps are included, each rounded up to whole crafts, and
+    nothing already held is netted off. Where several recipes make a step, the hungriest counts, so
+    the number never falls short of the route the player takes. Crystals are left out: what is held
+    of them is not counted. all_recipes counts every recipe, not only the level log's."""
+    memo: dict[tuple[int, int], dict[int, int]] = {}
+
+    def used(rec: Recipe, crafts: int, path: frozenset[int]) -> dict[int, int]:
+        if (rec.id, crafts) not in memo:
+            total: dict[int, int] = defaultdict(int)
+            for iid, amount in rec.ingredients:
+                units = amount * crafts
+                total[iid] += units
+                most: dict[int, int] = {}
+                for rid in data.craftable.get(iid, []):
+                    if rid in path:
+                        continue
+                    step = data.recipes[rid]
+                    times = -(-units // step.amount_result)
+                    for i, n in used(step, times, path | {rid}).items():
+                        most[i] = max(most.get(i, 0), n)
+                for i, n in most.items():
+                    total[i] += n
+            memo[(rec.id, crafts)] = total
+        return memo[(rec.id, crafts)]
+
+    units: dict[int, int] = defaultdict(int)
+    recipes: dict[int, list[int]] = defaultdict(list)
+    for rec in sorted(data.recipes.values(), key=lambda r: (r.level, r.job, r.id)):
+        if (all_recipes or rec.level_log) and rec.id not in completed:
+            for iid, n in used(rec, 1, frozenset({rec.id})).items():
+                if _is_crystal(data, iid):
+                    continue
+                units[iid] += n
+                recipes[iid].append(rec.id)
+    return {iid: (units[iid], recipes[iid]) for iid in units}
+
+
+def plain_verdict(uses: int, counted: int, open_count: int, completion_known: bool,
+                  all_recipes: bool = False) -> str:
+    """Why nothing needs an item, in the words a player reads. Empty when something does."""
+    if not uses:
+        return "no recipe uses it"
+    what = "recipe" if all_recipes else "crafting log recipe"
+    if not counted:
+        return f"no {what} needs it"
+    if not completion_known or open_count:
+        return ""
+    if counted == 1:
+        return f"you have made the {what} that needs it"
+    return f"you have made all {counted} {what}s that need it"
+
+
 def analyse(stacks: list[Stack], data: StaticData, completed: set[int] | None,
             market: dict[int, dict | None] | None, marketable: set[int] | None,
             books: set[int] | None = None, ignore_book_gated: bool = False,
@@ -1182,6 +1243,8 @@ def analyse(stacks: list[Stack], data: StaticData, completed: set[int] | None,
             "dailyVelocity": velocity,
             "verdict": verdict,
             "reason": reason,
+            "plainReason": plain_verdict(len(uses), len(counted), len(open_ids), completed is not None,
+                                         all_recipes),
         })
 
     def sort_key(r: dict):
@@ -1396,6 +1459,9 @@ def group_for_cleanup(entries: Iterable[Entry], retainer_order: list[str] | None
     return out
 
 
+SELL_ACTIONS = ("LIST", "VENDOR", "DISCARD")
+
+
 def cleanup_action(vendor_price: int | None, market_min: int | None, quantity: int,
                    untradable: bool | None, threshold: int | None = None,
                    marketable: bool | None = None) -> str:
@@ -1517,16 +1583,21 @@ def cleanup_rows(groups: list[tuple[str, list[CleanupStack]]], data: StaticData,
                  held_back: dict[int, dict] | None = None,
                  rebuy: dict | None = None,
                  unlocks: dict[int, bool] | None = None,
-                 cards: dict[int, int | None] | None = None) -> list[tuple[str, list[dict]]]:
+                 cards: dict[int, int | None] | None = None,
+                 unused: Container[int] = (),
+                 proof: Callable[[int], str] | None = None,
+                 spare: Container[int] = ()) -> list[tuple[str, list[dict]]]:
     """Run the verdict pass per group, keep SAFE ingredients and doable crafts, add the action
     column and order each group the way the game's Sort button would. A doable craft is CRAFT
     whatever its verdict (#20); stacks already on a market board are never CRAFT. rebuy maps an
-    item to the cheapest NPC that sells it for gil any time (#12); those items are in scope too."""
+    item to the cheapest NPC that sells it for gil any time (#12); those items are in scope too.
+    unused are items no recipe uses that are shown whatever they cost to buy back. proof turns a sale
+    nothing proves into ASK, keeping the action as `route`; spare are items an amount rule lets go."""
     crafts = crafts or {}
     rebuy = rebuy or {}
     unlocks = unlocks or {}
     cards = cards or {}
-    also = set(rebuy) | set(unlocks)
+    also = set(rebuy) | set(unlocks) | set(unused)
     held_back = held_back or {}
     out = []
     for name, stacks in groups:
@@ -1539,7 +1610,7 @@ def cleanup_rows(groups: list[tuple[str, list[CleanupStack]]], data: StaticData,
                 continue
             # Stacks already on a board stay shown whatever the rule says: the list should match the board.
             only_rebuyable = (name != LISTED_GROUP and craft is None and r["uses"] == 0
-                              and r["itemId"] not in unlocks)
+                              and r["itemId"] not in unlocks and r["itemId"] not in unused)
             if only_rebuyable and not cheap_round_trip(rebuy.get(r["itemId"]), r["marketMin"], r["hq"]):
                 continue   # its only reason to go was being rebuyable, and here it is not (HQ, or dear to buy back)
             st = by_key[(r["itemId"], r["hq"])]
@@ -1570,6 +1641,9 @@ def cleanup_rows(groups: list[tuple[str, list[CleanupStack]]], data: StaticData,
                 more = f" and {count - 1} other vendor{'s' if count > 2 else ''}" if count > 1 else ""
                 note = f"rebuy for {seller.price:,} gil from {seller.npc}{where}{more}"
                 r["notes"] = "; ".join(n for n in (r["notes"], note) if n)
+            if (proof and name != LISTED_GROUP and r["action"] in SELL_ACTIONS and r["itemId"] not in spare
+                    and not proof(r["itemId"])):
+                r["route"], r["action"] = r["action"], "ASK"
             if r.get("marketNote"):
                 r["notes"] = "; ".join(n for n in (r["notes"], r["marketNote"]) if n)
             r["positions"] = screen_positions(st, order)
@@ -1688,7 +1762,7 @@ def cleanup_footer(groups: list[tuple[str, list[dict]]], crafts: dict[int, dict]
             counts[r["action"]] += 1
             if r["action"] == "LIST" and r["stackValue"]:
                 list_value += r["stackValue"]
-    parts = [f"{k} {counts[k]}" for k in ("CRAFT", "LIST", "VENDOR", "DISCARD", "USE", "KEEP") if counts[k]]
+    parts = [f"{k} {counts[k]}" for k in ("CRAFT", "LIST", "VENDOR", "DISCARD", "USE", "KEEP", "ASK") if counts[k]]
     line = "actions: " + (", ".join(parts) if parts else "nothing to do")
     line += f"; LIST stack value {list_value:,} gil"
     if listed:
@@ -1955,14 +2029,16 @@ def compute_cleanup(args: argparse.Namespace, export: bool = False) -> dict | in
         except Exception as e:
             log(f"could not read ITEMODR.DAT ({e}); positions off")
     learned = {i for i, known in unlocks.items() if known and i in held_ids}
+    rules = report_rules(getattr(args, "keep_file", None), inv.raw)
+    proof = proof_for(inv, data, args.cache_dir, marketable, args.all_recipes, args.refresh_static)
     result = cleanup_rows(groups, data, inv.completed, market, marketable, inv.books, args.threshold, order=order,
                           all_recipes=args.all_recipes, crafts=crafts,
                           held_back={r["itemId"]: r for r in stuck if r["itemId"] in wanted and r["section"] != LATER_SECTION},
                           rebuy=rebuy, unlocks={i: v for i, v in unlocks.items() if i in held_ids},
                           cards=card_values(args.cache_dir, data, learned, args.refresh_static,
-                                            game_version=inv.game_version))
+                                            game_version=inv.game_version),
+                          proof=proof, spare=rules.amounts)
     # What the player keeps (#41) never gets a sell action.
-    rules = report_rules(getattr(args, "keep_file", None), inv.raw)
     held = kept_units(rules, data, inv.entries)
     result, kept = withhold_kept(result, inv.entries, held)
     if args.threshold is None:
@@ -1970,7 +2046,9 @@ def compute_cleanup(args: argparse.Namespace, export: bool = False) -> dict | in
     header = cleanup_header(inv, None if args.no_market else scope, args.threshold)
     footer = cleanup_footer(result, crafts, kept)
     return {"inv": inv, "data": data, "result": result, "crafts": crafts, "keeping": keeping, "kept": kept,
-            "rules": rules, "held": held,
+            "rules": rules, "held": held, "market": market, "marketable": marketable,
+            "rebuy": rebuy, "unlocks": unlocks, "cache_dir": args.cache_dir,
+            "all_recipes": args.all_recipes, "threshold": args.threshold, "proof": proof,
             "header": header, "footer": footer, "scope": scope, "order": order}
 
 
@@ -2241,49 +2319,130 @@ CRAFT still applies. Gear is kept with the bagmess keep command (the same file).
     return 0
 
 
+def proof_for(inv: Inventory, data: StaticData, cache_dir: Path, marketable: set[int] | None,
+              all_recipes: bool = False, refresh: bool = False) -> Callable[[int], str]:
+    """decision.item_proof for this snapshot: item id -> why every copy can go, or ""."""
+    needs = {} if inv.completed is None else log_needs(data, inv.completed, all_recipes)
+    known: dict[int, str] = {}
+    sheets: dict[str, set[int] | None] = {}
+
+    def taken() -> set[int] | None:
+        if "taken" not in sheets:
+            try:
+                csv_dir = ensure_sheet_set(cache_dir, decision.TAKEN_SHEETS, refresh=refresh,
+                                           game_version=inv.game_version)
+                sheets["taken"] = load_parsed(csv_dir, "taken", decision.TAKEN_SHEETS, [__file__, decision.__file__],
+                                              lambda d: decision.parse_taken(d, read_sheet), sorted, set)
+            except Exception as e:   # without them nothing that no recipe uses is proven
+                log(f"quest and chocobo data unavailable ({e}); what no recipe uses is left to you")
+                sheets["taken"] = None
+        return sheets["taken"]
+
+    def proof(item_id: int) -> str:
+        if item_id not in known:
+            row = analyse([Stack(item_id, False, 1, [])], data, inv.completed, None, None, books=inv.books,
+                          all_recipes=all_recipes)[0]
+            known[item_id] = decision.item_proof(
+                data, item_id, log_uses=row["logUses"], open_recipes=item_id in needs or row["verdict"] != "SAFE",
+                always_kept=always_kept(data, item_id), unlocks=inv.unlocks or {}, marketable=marketable,
+                taken=None if data.uses.get(item_id) else taken())
+        return known[item_id]
+
+    return proof
+
+
 def verdict_key(item_id: int, hq: bool) -> str:
     return f"{item_id}:{'hq' if hq else 'nq'}"
 
 
-def verdict_summary(row: dict) -> str:
+def price_words(price: int | None) -> str:
+    """What a sell line says about money. Never a guess: with no checked board it says there is no price."""
+    return f"List at {price:,} gil" if price is not None else "no price"
+
+
+# How a verdicts.json line opens. `action` carries the code; the line is read in the game.
+HEADINGS = {"KEEP": "Keep", "LIST": "Sell", "VENDOR": "Sell to a shop", "DISCARD": "Discard", "CRAFT": "Craft",
+            "USE": "Use", "ASK": "Your call", "EXPERT": "Hand in for seals", "DESYNTH": "Desynthesize",
+            "ARMOIRE": "Put in the armoire", "DRESSER": "Put in the glamour dresser", "OUTFIT": "Save for an outfit",
+            "RETRIEVE": "Take out", "STORED": "Leave in storage"}
+ROUTE_WORDS = {"LIST": "put it on the market board", "VENDOR": "sell it to a shop", "DISCARD": "discard it"}
+LISTED_LINE = "On your market board"
+PRICE_SCOPES = {"world": "your world", "dc": "your data center", "region": "your region"}
+
+
+def plain_note(note: str) -> str:
+    note = note.replace("NEW CHECKBOX", "new in your crafting log")
+    return re.sub(r"\b(world|dc|region) sales average", lambda m: f"sales average on {PRICE_SCOPES[m[1]]}", note)
+
+
+def verdict_summary(row: dict, asking: int | None = None) -> str:
     """One-line summary with action, reason, and price or notes for in-game hover (#16)."""
     action = row["action"]
-    notes = (row.get("notes") or "").strip()
-    reason = (row.get("reason") or "").strip()
-    market_min = row.get("marketMin")
-    market_scope = (row.get("marketScope") or "").strip()
+    notes = plain_note((row.get("notes") or "").strip())
+    reason = (row.get("plainReason") or row.get("reason") or "").strip()
     vendor_price = row.get("vendorPrice") or 0
 
-    if action in ("CRAFT", "USE"):
+    if action == "ASK" and row.get("route"):
+        detail = f"no keep or sell rule covers it. If you let it go, {ROUTE_WORDS[row['route']]}"
+        detail = "; ".join(n for n in (detail, notes) if n)
+    elif action in ("CRAFT", "USE"):
         detail = notes or reason
-        text = f"{action}: {detail}" if detail else action
     else:
         parts = [reason] if reason else []
-        if action == "LIST" and market_min is not None:
-            parts.append(f"{market_min:,} gil ({market_scope})" if market_scope else f"{market_min:,} gil")
+        if action == "LIST":
+            parts.append(price_words(asking))
         elif action == "VENDOR" and vendor_price > 0:
-            parts.append(f"{vendor_price:,} gil vendor")
+            parts.append(f"a shop pays {vendor_price:,} gil")
         if notes:
             parts.append(notes)
         detail = "; ".join(parts)
-        text = f"{action}: {detail}" if detail else action
-    return " ".join(text.splitlines())
+    heading = HEADINGS.get(action, action)
+    return " ".join((f"{heading}: {detail}" if detail else heading).splitlines())
 
 
-def gear_verdicts(args: argparse.Namespace, inv: Inventory, sdata: StaticData) -> dict[str, dict]:
-    """bagmess's hover lines for gear. A failure warns and leaves the materials' lines to be written."""
+def gear_verdicts(args: argparse.Namespace, inv: Inventory, sdata: StaticData,
+                  sell: set[tuple[int, bool]]) -> tuple[dict[str, dict], dict[tuple[int, bool], int]]:
+    """bagmess's hover lines for gear, and the asking price of everything either half says to sell (`sell`
+    holds the materials'). A failure warns and leaves the rest to be written."""
     try:
         from advisor import bagmess
     except ImportError:   # run as a script: advisor/ itself is on sys.path
         import bagmess  # type: ignore[no-redef]
+    gear = None
     try:
         data, verdicts, _, _, market, unchecked = bagmess.evaluate(
             inv.raw, cache_dir=args.cache_dir, answers=args.answers,
             keep_file=args.keep_file, refresh=args.refresh_static, no_market=args.no_market, world=args.world,
             sdata=sdata)
-        return bagmess.hover_entries(verdicts, data, market, unchecked)
+        gear = (data, verdicts, market, unchecked)
+        sell = sell | bagmess.sell_keys(verdicts)
     except Exception as e:
         log(f"WARNING: gear is left out of verdicts.json ({e})")
+    prices = sale_prices(args, inv, sdata, sell)
+    if gear is None:
+        return {}, prices
+    data, verdicts, market, unchecked = gear
+    try:
+        return bagmess.hover_entries(verdicts, data, market, unchecked, prices), prices
+    except Exception as e:
+        log(f"WARNING: gear is left out of verdicts.json ({e})")
+        return {}, prices
+
+
+def sale_prices(args: argparse.Namespace, inv: Inventory, sdata: StaticData,
+                keys: set[tuple[int, bool]]) -> dict[tuple[int, bool], int]:
+    """The asking price for each (item id, HQ) verdicts.json says to list; none with --no-market."""
+    if args.no_market:
+        return {}
+    try:
+        from advisor import market
+    except ImportError:   # run as a script: advisor/ itself is on sys.path
+        import market  # type: ignore[no-redef]
+    try:
+        return market.asking_prices(args.cache_dir, args.world or inv.world or DEFAULT_SCOPE, sdata,
+                                    keys, set(inv.retainers))
+    except Exception as e:  # network trouble should not kill the advice
+        log(f"asking price lookup failed ({e}); continuing without prices")
         return {}
 
 
@@ -2309,7 +2468,8 @@ def verdict_places(row: dict) -> list[str]:
 
 def build_verdicts_payload(result: list[tuple[str, list[dict]]], written_at: str | None = None,
                            gear: dict[str, dict] | None = None, content_id: object = None,
-                           snapshot_written_at: str | None = None) -> dict:
+                           snapshot_written_at: str | None = None,
+                           prices: dict[tuple[int, bool], int] | None = None) -> dict:
     """Build verdicts.json payload from cleanup rows and bagmess gear lines, keyed by item id and HQ (#16)."""
     ts = written_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     verdicts: dict[str, dict] = {}
@@ -2329,8 +2489,9 @@ def build_verdicts_payload(result: list[tuple[str, list[dict]]], written_at: str
                 "hq": bool(r["hq"]),
                 "name": r["name"],
                 "action": r["action"],
-                "summary": verdict_summary(r),
+                "summary": verdict_summary(r, (prices or {}).get((r["itemId"], bool(r["hq"])))),
                 "marketMin": r.get("marketMin"),
+                "askPrice": (prices or {}).get((r["itemId"], bool(r["hq"]))),
             }
             if weak:
                 weak_keys.add(key)
@@ -2351,8 +2512,257 @@ def build_verdicts_payload(result: list[tuple[str, list[dict]]], written_at: str
     return payload
 
 
+ALWAYS_KEPT_WHY = {True: "you always keep fishing tackle: some fish only bite on one bait.",
+                   False: "you always keep Dark Matter and Glamour Dispellers, which are supplies you use."}
+LISTED_WHY = "already listed on your market board"
+NEED_WORDS = "you have not made need"
+
+
+def need_reason(data: StaticData, needed: int, recipes: list[int], held: int) -> str:
+    lowest = data.recipes[recipes[0]]
+    name = f"{data.item_name(lowest.result_item)} ({lowest.job} {lowest.level})"
+    one = len(recipes) == 1
+    who = f"1 recipe you have not made needs" if one else f"{len(recipes)} recipes {NEED_WORDS}"
+    amount = f"{needed:,} of your {held:,}" if held >= needed else f"{needed:,} (you have {held:,})"
+    return f"{who} {amount}. {'It is' if one else 'The lowest is'} {name}."
+
+
+def answer_the_rest(out: dict, answered: set[str]) -> tuple[list[tuple[str, list[dict]]], set[str]]:
+    """A row for every held item no other advice speaks of, except food and potions no recipe uses
+    and gear bagmess says nothing about (soul crystals). Also the keys of those that are nothing to
+    do, marked hoverOnly."""
+    inv, data = out["inv"], out["data"]
+    completed, marketable = inv.completed, out["marketable"]
+    held_entries = [e for e in inv.entries if cleanup_group(e) is not None]
+    rest: dict[tuple[int, bool], list[Entry]] = defaultdict(list)
+    held: Counter = Counter()
+    for e in held_entries:
+        held[e.item_id] += e.quantity
+        if verdict_key(e.item_id, e.hq) not in answered:
+            rest[(e.item_id, e.hq)].append(e)
+    needs = {} if completed is None else log_needs(data, completed, out["all_recipes"])
+    keepers = unlock_keepers(inv, data, inv.unlocks or {}, set(held))
+
+    texts: dict[tuple[int, bool], tuple[str, str]] = {}
+    sell: dict[tuple[int, bool], list[Entry]] = {}
+    for key, entries in rest.items():
+        item_id = key[0]
+        item = data.items.get(item_id)
+        listed = all(cleanup_group(e)[1] for e in entries)
+        if item is None:
+            texts[key] = ("ASK", "the advisor's game data does not know this item yet, so it cannot say.")
+        elif is_gear(data, item_id) or _is_crystal(data, item_id):
+            if listed:
+                texts[key] = ("LIST", LISTED_WHY)
+        elif item_id in needs:
+            texts[key] = ("KEEP", need_reason(data, *needs[item_id], held[item_id]))
+        elif item_id in keepers:
+            texts[key] = ("KEEP", "it goes into something you have not learned yet: "
+                          + keepers[item_id]["blocked"].removeprefix("not learned: ") + ".")
+        elif always_kept(data, item_id):
+            texts[key] = ("KEEP", ALWAYS_KEPT_WHY[item.category in ALWAYS_KEEP_CATEGORIES])
+        elif completed is None and data.uses.get(item_id):
+            texts[key] = ("ASK", "the advisor cannot tell which recipes you have made, "
+                                 "so do not get rid of it yet.")
+        elif is_consumable(data, item_id) and not data.uses.get(item_id) and not listed:
+            continue   # Daniel, 2026-11-24: no advice on what to eat or drink
+        elif not item.untradable and (marketable is None or item_id in marketable):
+            sell[key] = entries
+        elif listed:
+            texts[key] = ("LIST", LISTED_WHY)
+        else:
+            shop = f" A shop pays {item.price_low:,} gil for it." if item.price_low > 0 else ""
+            texts[key] = ("ASK", "no crafting log recipe needs it and the market board will not take it."
+                                 f"{shop} No keep or sell rule covers it.")
+
+    rows: list[tuple[str, list[dict]]] = []
+    quiet: set[str] = set()
+    if sell:
+        entries = [e for es in sell.values() for e in es]
+        ids = {i for i, _ in sell}
+        prices = out["market"]
+        if prices is not None:
+            try:
+                prices = {**prices, **get_market(out["cache_dir"], out["scope"], ids)}
+            except Exception as e:  # the advice stands without a price
+                log(f"market lookup failed ({e}); continuing without prices")
+        learned = [i for i in ids if out["unlocks"].get(i)]
+        rows = cleanup_rows(group_for_cleanup(entries, inv.retainers), data, completed, prices, marketable,
+                            inv.books, out["threshold"], order=out["order"], all_recipes=out["all_recipes"],
+                            rebuy=out["rebuy"], unlocks=out["unlocks"],
+                            cards=card_values(out["cache_dir"], data, learned, game_version=inv.game_version),
+                            unused=ids, proof=out["proof"], spare=out["rules"].amounts)
+        if out["threshold"] is None:
+            keep_cheap_stacks(rows, entries, {})
+        for name, group in rows:
+            for r in group:
+                if name == LISTED_GROUP:
+                    r["plainReason"] = LISTED_WHY
+        active = {verdict_key(r["itemId"], r["hq"]) for name, group in rows if name != LISTED_GROUP
+                  for r in group if r["action"] not in ("KEEP", "ASK")}
+        quiet |= {verdict_key(*key) for key in sell} - active
+
+    for key, (action, reason) in texts.items():
+        quiet.add(verdict_key(*key))
+        for name, stacks in group_for_cleanup(rest[key], inv.retainers):
+            rows.append((name, [{"itemId": key[0], "hq": key[1], "name": data.item_name(key[0]), "group": name,
+                                 "quantity": st.quantity, "marketQuantity": st.market_quantity,
+                                 "locations": st.locations, "positions": screen_positions(st, out["order"]),
+                                 "action": action, "reason": reason, "notes": ""}
+                                for st in stacks]))
+    return rows, quiet
+
+
+def keep_line(data: StaticData, rules: KeepRules, item_id: int, action: str, needs: dict, held: int,
+              keepers: Container[int], cheap: bool) -> str:
+    """Why a kept item stays, in a few words."""
+    if item_id in rules.ids:
+        return "Keep: your choice"
+    if rules.kind_of(data, item_id) or item_id in rules.amounts:
+        return "Keep: your rule"
+    if action == "CRAFT":
+        return "Keep: ready to craft"
+    if action == "USE":
+        return "Keep: use it to learn it"
+    if item_id in needs:
+        needed = needs[item_id][0]
+        return f"Keep: recipes need {needed:,} of {held:,}" if held >= needed else "Keep: recipes need them all"
+    if item_id in keepers:
+        return "Keep: makes something new"
+    if always_kept(data, item_id):
+        return ("Keep: fishing tackle" if data.items[item_id].category in ALWAYS_KEEP_CATEGORIES
+                else "Keep: supplies")
+    return "Keep: too cheap to list" if cheap else "Keep"
+
+
+def joins_elsewhere(inv: Inventory, data: StaticData, crafts: dict[int, dict], layout) -> dict[int, str]:
+    """id(entry) of each bag stack that a stack already in storage can take whole, and where: a slot
+    comes free and nothing is lost. The plan command's deposit rules: only where the layout puts that
+    kind of item, and nothing that stays in the bags or that today's crafts use or make."""
+    room: dict[tuple[int, bool], Counter] = defaultdict(Counter)   # the largest space in one stack
+    for e in inv.entries:
+        g = cleanup_group(e)
+        item = data.items.get(e.item_id)
+        if item is not None and g is not None and not g[1] and g[0] != BAGS_GROUP:
+            spaces = room[(e.item_id, e.hq)]
+            spaces[g[0]] = max(spaces[g[0]], item.stack_size - e.quantity)
+    today = {c["productId"] for c in crafts.values()}
+    today |= {i for c in crafts.values() for i, _ in data.recipes[c["recipeId"]].ingredients}
+    out: dict[int, str] = {}
+    for e in inv.entries:
+        if e.container.startswith("Inventory") and data.uses.get(e.item_id) and e.item_id not in today:
+            places = {w.lower() for w in layout.places_for(data, e.item_id)[1]}
+            if "bag" in places:
+                continue
+            spaces = room.get((e.item_id, e.hq), Counter())
+            to = next((n for n in spaces if n.lower() in places and spaces[n] >= e.quantity), None)
+            if to is not None:
+                spaces[to] -= e.quantity   # two bag stacks cannot both fill the same space
+                out[id(e)] = to
+    return out
+
+
+def spare_items(inv: Inventory, data: StaticData, rules: KeepRules, needs: Container[int],
+                keepers: Container[int]) -> set[int]:
+    """Items whose stacks over the player's amount can go: the amount is the proof, unless something
+    else still speaks for the item."""
+    return {i for i in rules.amounts if i not in needs and i not in keepers and not always_kept(data, i)
+            and (inv.completed is not None or not data.uses.get(i))}
+
+
+def material_stacks(payload: dict, out: dict, cheap: set[tuple[str, int, bool]], gear: Container[str],
+                    needs: dict, keepers: Container[int], spares: Container[int]) -> None:
+    """line, remove and stacks for every line that is not bagmess's own."""
+    inv, data, rules, held = out["inv"], out["data"], out["rules"], out["held"]
+    entries: dict[str, list[Entry]] = defaultdict(list)
+    total: Counter = Counter()
+    for e in inv.entries:
+        if cleanup_group(e) is not None:
+            entries[verdict_key(e.item_id, e.hq)].append(e)
+            total[e.item_id] += e.quantity
+    try:
+        layout = load_layout()
+    except LayoutError as e:
+        log(f"WARNING: {e}; no stack is marked to move")
+        layout = None
+    joins = {} if layout is None else joins_elsewhere(inv, data, out["crafts"], layout)
+    market = {}
+    if out["market"] is not None:
+        try:
+            # By price to ask, not by action: an amount rule's spare stack is for sale though its item reads KEEP.
+            market = get_market(out["cache_dir"], out["scope"], {
+                line["itemId"] for key, line in payload["verdicts"].items()
+                if key not in gear and line["askPrice"]} & out["marketable"])
+        except Exception as e:  # the advice stands without a price
+            log(f"market lookup failed ({e}); continuing without prices")
+
+    for key, line in payload["verdicts"].items():
+        if key in gear:
+            continue
+        item_id, hq, action = line["itemId"], line["hq"], line["action"]
+        stored = [e for e in entries.get(key, []) if not cleanup_group(e)[1]]
+        if not stored:
+            line.update(line=LISTED_LINE, remove=decision.KEEP, stacks=[])
+            continue
+        why = "spare" if item_id in spares else out["proof"](item_id)
+        decided, stacks, cheap_here = [], [], False
+        for e in stored:
+            group = cleanup_group(e)[0]
+            small = (group, item_id, hq) in cheap
+            cheap_here |= small
+            if held.get(id(e), 0) or small:
+                d = decision.KEEP
+            # Proof of the item never outranks a line that keeps it or asks; an amount rule's surplus
+            # reads Keep on its line and is still the player's to give up.
+            elif why and (action in SELL_ACTIONS or why == "spare" and action not in ("CRAFT", "USE")):
+                d = decision.SAFE
+            elif action == "ASK":
+                d = decision.ASK
+            else:
+                d = decision.KEEP
+            decided.append(d)
+            stack = {"container": e.container, "slot": e.slot, "amount": e.quantity,
+                     "decision": decision.MOVE if d == decision.KEEP and id(e) in joins else d}
+            if e.owner:
+                stack["retainer"] = e.owner
+            if stack["decision"] == decision.MOVE:
+                stack["to"] = joins[id(e)]
+            stacks.append(stack)
+        def reason(d: str, units: int) -> str:
+            if d == decision.SAFE:
+                return decision.safe_line(why, units, decision.average_price(market.get(item_id), hq),
+                                          line["askPrice"])
+            if d == decision.ASK:
+                return "Not checked yet: keep it" if inv.completed is None else "Your call: no rule covers it"
+            return keep_line(data, rules, item_id, action, needs, total[item_id], keepers, cheap_here)
+
+        if decision.differ(decided):
+            text = decision.differ_line(decided)
+            for e, d, stack in zip(stored, decided, stacks):
+                stack["line"] = reason(d, e.quantity)
+        else:
+            text = reason(decided[0], max(e.quantity for e in stored))
+        line.update(line=text, remove=decision.combine([st["decision"] for st in stacks]), stacks=stacks)
+        # The proof covers the item, so a stack the player has since moved or split is still safe.
+        if why and why != "spare" and set(decided) == {decision.SAFE}:
+            line["anyCopy"] = True
+
+
+def stat_sheets(args: argparse.Namespace, inv: Inventory, sheets: list[str]) -> Path | None:
+    try:
+        return ensure_sheet_set(args.cache_dir, sheets,
+                                refresh=args.refresh_static, game_version=inv.game_version)
+    except (OSError, RuntimeError) as e:   # the recipes are still listed, unchecked
+        log(f"gear stat data unavailable ({e}); recipes are not checked against gearsets")
+        return None
+
+
 def export_payload(args: argparse.Namespace, out: dict) -> dict:
     """verdicts.json for one compute_cleanup result: the same snapshot for materials and gear."""
+    try:   # imported here: window imports this module
+        from advisor import window
+    except ImportError:
+        import window  # type: ignore[no-redef]
     inv, data, rules, held = out["inv"], out["data"], out["rules"], out["held"]
     mine: dict[tuple[int, bool], list[Entry]] = defaultdict(list)
     for e in inv.entries:
@@ -2361,7 +2771,8 @@ def export_payload(args: argparse.Namespace, out: dict) -> dict:
     mine = {k: es for k, es in mine.items() if any(id(e) in held for e in es)}
     rows = list(out["result"])
     for row in out["kept"]:
-        rows.append((row["group"], [dict(row, action="KEEP", reason=rules.why(data, row["itemId"]), notes="")]))
+        rows.append((row["group"], [dict(row, action="KEEP", reason=rules.why(data, row["itemId"]),
+                                         plainReason="", notes="")]))
     # Kept things cleanup says nothing about still show as kept.
     shown = {(name, r["itemId"], r["hq"]) for name, group in rows for r in group}
     for (item_id, hq), es in mine.items():
@@ -2373,9 +2784,24 @@ def export_payload(args: argparse.Namespace, out: dict) -> dict:
                                  "locations": st.locations, "positions": screen_positions(st, out["order"]),
                                  "action": "KEEP", "reason": rules.why(data, item_id), "notes": ""}
                                 for st in stacks]))
-    payload = build_verdicts_payload(rows, gear=gear_verdicts(args, inv, data),
+    extra, quiet = answer_the_rest(out, {verdict_key(r["itemId"], r["hq"]) for _, group in rows for r in group})
+    needs = {} if inv.completed is None else log_needs(data, inv.completed, out["all_recipes"])
+    keepers = unlock_keepers(inv, data, inv.unlocks or {},
+                             {e.item_id for e in inv.entries if cleanup_group(e) is not None})
+    spares = spare_items(inv, data, rules, needs, keepers)
+    sell = {(r["itemId"], bool(r["hq"])) for _, group in rows + extra for r in group if r["action"] == "LIST"}
+    # Whole stacks over an amount are for sale, though no row says so for an item no recipe uses.
+    sell |= {key for key, es in mine.items() if key[0] in spares and key[0] in (out["marketable"] or ())
+             and any(not held.get(id(e), 0) and not cleanup_group(e)[1] for e in es)}
+    gear, prices = gear_verdicts(args, inv, data, sell)
+    extra = [(name, [r for r in group if verdict_key(r["itemId"], r["hq"]) not in gear]) for name, group in extra]
+    payload = build_verdicts_payload(rows + extra, gear=gear, prices=prices,
                                      content_id=inv.character.get("contentId"),
                                      snapshot_written_at=inv.written_at)
+    quiet -= set(gear)
+    for key in quiet & set(payload["verdicts"]):
+        line = payload["verdicts"][key]
+        line["hoverOnly"] = True
     for (item_id, hq), es in mine.items():
         entry = payload["verdicts"][verdict_key(item_id, hq)]
         if entry["action"] == "CRAFT":
@@ -2384,11 +2810,24 @@ def export_payload(args: argparse.Namespace, out: dict) -> dict:
         more = sum(e.quantity for e in es if not cleanup_group(e)[1]) - kept
         why = rules.why(data, item_id)
         if more:
-            rest = f"The other {more} are not kept." if entry["action"] == "KEEP" else f"The other {more}: {entry['summary']}"
-            entry["summary"] = f"KEEP: Keep {kept}. {why} {rest}"
+            rest = (f"The other {more} are not kept." if entry["action"] == "KEEP"
+                    else f"The other {more}: {entry['summary']}")
+            entry["summary"] = f"Keep: {kept} of them. {why} {rest}"
         elif entry["action"] != "KEEP":
-            entry["summary"] = f"KEEP: {why}"
+            entry["summary"] = f"Keep: {why}"
         entry["action"] = "KEEP"
+    cheap = {(name, r["itemId"], r["hq"]) for name, group in rows + extra for r in group if r.get("cheapStack")}
+    material_stacks(payload, out, cheap, gear, needs, keepers, spares)
+    for key, line in payload["verdicts"].items():
+        if line["action"] == "ASK" and key not in gear:
+            line["askLook"] = False   # without it the plugin offers the look buttons on any ASK
+    window.place_stacks(payload["verdicts"], inv, out["order"])
+    payload["recipes"] = window.ready_recipes(inv, data, lambda: stat_sheets(args, inv, window.STAT_SHEETS))
+    # Held and said nothing about on purpose, so the plugin does not take them for new.
+    payload["silent"] = sorted({verdict_key(e.item_id, e.hq) for e in inv.entries
+                                if e.container.startswith(("Inventory", "SaddleBag", "PremiumSaddleBag",
+                                                           "RetainerPage", "Armory", "EquippedItems"))}
+                               - set(payload["verdicts"]))
     return payload
 
 

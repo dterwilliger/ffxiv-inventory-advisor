@@ -36,11 +36,13 @@ REQUIRED_ADVISOR_FILES = (
     "advisor/bagmess.py",
     "advisor/batch.py",
     "advisor/coffers.py",
+    "advisor/decision.py",
     "advisor/layout.json",
     "advisor/layout.py",
     "advisor/market.py",
     "advisor/shops.py",
     "advisor/ventures.py",
+    "advisor/window.py",
     "tools/itemodr_parse.py",
     "tools/itemfdr_parse.py",
 )
@@ -148,6 +150,8 @@ def build_synthetic_fixture(root: Path) -> tuple[Path, Path, Path]:
             [61, "Miscellany", 3, 1],
         ],
     )
+    for sheet, column in (("Quest", "#"), ("BuddyItem", "Item"), ("RacingChocoboItem", "Item")):
+        _write_csv(csv_dir / f"{sheet}.csv", [column], [])   # what a quest or a chocobo takes: nothing here
     _write_csv(
         csv_dir / "ItemSortCategory.csv",
         ["#", "Param"],
@@ -237,6 +241,10 @@ def build_synthetic_fixture(root: Path) -> tuple[Path, Path, Path]:
             [103, 1, 1, 5056, 1, 0, 5106, 1, 0, 0],
         ],
     )
+    # The window's recipe check: what the item level lets the body slot hold, and one Craftsmanship materia.
+    _write_csv(csv_dir / "ItemLevel.csv", ["#", "Craftsmanship", "Control"], [[10, 40, 40], [50, 200, 200]])
+    _write_csv(csv_dir / "BaseParam.csv", ["#", "Name", "ChestPercent"], [[70, "Craftsmanship", 500], [71, "Control", 500]])
+    _write_csv(csv_dir / "Materia.csv", ["#", "BaseParam", "Value[0]"], [[21, 70, 3]])
     _write_csv(csv_dir / "Cabinet.csv", ["#", "Item"], [[1, 20002]])
     _write_csv(csv_dir / "GCSupplyDutyReward.csv", ["#", "SealsExpertDelivery"], [[50, 500], [10, 100]])
     _write_csv(csv_dir / "MirageStoreSetItem.csv", ["#", "MainHand", "Body"], [[1, 0, 0]])

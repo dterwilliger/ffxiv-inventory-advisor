@@ -149,6 +149,12 @@ def write_mini_sheets(csv_dir: Path, three_line_header: bool = False) -> None:
     dump("ItemUICategory", ["#", "Name", "Icon", "OrderMinor", "OrderMajor"],
          [[k, name, 0, minor, major] for k, (name, minor, major) in CATEGORIES.items()])
     dump("ItemSortCategory", ["#", "Param"], [[k, v] for k, v in SORT_PARAMS.items()])
+    dump("ItemLevel", ["#", "Craftsmanship", "Control"], [])
+    dump("BaseParam", ["#", "HeadPercent", "OneHandWeaponPercent"], [])
+    dump("Materia", ["#", "Value[0]", "BaseParam"], [])
+    dump("Quest", ["#", "QuestParams[0].ScriptInstruction", "QuestParams[0].ScriptArg"], [])
+    dump("BuddyItem", ["#", "Item"], [])
+    dump("RacingChocoboItem", ["#", "Item"], [])
 
 
 # --------------------------------------------------------------------------
@@ -1352,13 +1358,13 @@ def test_cleanup_skips_food_and_potions_no_recipe_uses(cache_dir, net, tmp_path)
     assert all(r["action"] != "USE" and "use it" not in r["notes"] for rows in groups.values() for r in rows.values())
     # not counted either: the footer counts the rows that are left
     footer = adv.cleanup_footer([(n, list(rows.values())) for n, rows in groups.items()])
-    assert footer.splitlines()[0] == "actions: LIST 4, DISCARD 1; LIST stack value 0 gil; already listed: 2 stacks"
+    assert footer.splitlines()[0] == "actions: LIST 4, ASK 1; LIST stack value 0 gil; already listed: 2 stacks"
 
 
 def test_cleanup_keeps_potions_a_recipe_uses_and_listed_ones(cache_dir, net, tmp_path):
     groups = _cleanup_41(cache_dir, tmp_path)
     bags = groups[adv.BAGS_GROUP]
-    assert bags["Spoiled Tonic"]["action"] == "DISCARD"     # a SAFE ingredient nobody takes: like any other, not USE
+    assert bags["Spoiled Tonic"]["action"] == "ASK"     # untradable: never given up without the player's word
     assert groups[adv.LISTED_GROUP]["Hi-Potion"]["action"] == "LIST"   # already on the board: the list matches it
     assert "Blunt Hatchet" not in bags                                # gear, even though a recipe uses it
     assert "Archeo Kingdom Coat of Healing" not in bags and "Northern Krill" not in bags   # gear; not food
@@ -1560,9 +1566,9 @@ def test_verdicts_export_keys_nq_hq_and_writes_atomically(cache_dir, net, tmp_pa
     verdicts = data["verdicts"]
     assert "30021:nq" in verdicts and "30021:hq" in verdicts
     assert verdicts["30021:nq"]["hq"] is False and verdicts["30021:hq"]["hq"] is True
-    assert verdicts["30021:nq"]["action"] == "DISCARD"
+    assert verdicts["30021:nq"]["action"] == "ASK"
     assert "\n" not in verdicts["30021:nq"]["summary"]
-    assert verdicts["30021:nq"]["summary"].startswith("DISCARD: ")
+    assert verdicts["30021:nq"]["summary"].startswith("Your call: ")
     assert verdicts["30021:nq"]["marketMin"] is None
     # Hi-Potion (4552) on retainer market board is included and has marketMin from mock market
     assert "4552:nq" in verdicts
@@ -2098,6 +2104,6 @@ def test_kept_material_stays_in_list_with_synced_preferences(cache_dir, net, tmp
 
     row = tonic()
     assert (row['action'], row['quantity'], row['where']) == ('KEEP', 4, ['Bags'])
-    assert tonic('--keep-file', str(local))['action'] == 'DISCARD'
+    assert tonic('--keep-file', str(local))['action'] == 'ASK'
     adv.save_keep(local, set())
-    assert tonic()['action'] == 'DISCARD'
+    assert tonic()['action'] == 'ASK'
