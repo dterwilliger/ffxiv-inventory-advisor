@@ -80,7 +80,7 @@ Written atomically by `verdicts` (or `cleanup --verdicts`) to the plugin's folde
 ```json
 {
   "version": 1,
-  "advisorVersion": "0.14.0.0",
+  "advisorVersion": "0.15.0.0",
   "writtenAt": "2026-12-25T20:32:51Z",
   "snapshotWrittenAt": "2026-12-25T20:30:00Z",
   "characterContentId": "18000000000000001",

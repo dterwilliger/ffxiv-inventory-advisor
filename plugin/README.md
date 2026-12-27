@@ -24,8 +24,10 @@ hover unchanged. Version 0.13.0.0 adds the status window and `/invadvisor help`,
 from the same `verdicts.json`. Version 0.13.1.0 makes `command.txt` refuse chat commands
 ([which ones](#automation-triggers-use-an-object-run-a-text-command-0300-opt-in-since-01100)). Version 0.14.0.0 packs the
 advisor and embeddable Python 3.13 into the plugin zip, adds the in-game **Refresh advice** button, `/invadvisor refresh`,
-the **Look up market prices** toggle, the first-install three-step window, version-mismatch notices, and `advisor.cmd` in
-the config folder. The window also lists what is held, with answer buttons.
+the **Look up market prices** toggle, the first-install three-step window, version-mismatch notices, `advisor.cmd` in
+the config folder, and a **To do** list with answer buttons. Version 0.15.0.0 replaces that list with one row per
+storage place, showing its free slots and what is safe to remove, gives every held stack a short hover line, warns in
+chat before the bags fill, and shows the price to ask instead of the cheapest listing.
 
 ## What it writes
 
