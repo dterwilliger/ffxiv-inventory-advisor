@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from advisor import conftest  # noqa: F401  (keep first, see advisor/conftest.py)
+
 import json
 import os
 import zipfile
@@ -9,10 +11,13 @@ from pathlib import Path
 
 import pytest
 
+from advisor import advisor as adv
 from tools.verify_packed_advisor import (
     REQUIRED_ADVISOR_FILES,
     build_isolated_env,
+    build_synthetic_fixture,
     normalize_report_json,
+    report_specs,
     verify_zip_contents,
 )
 
@@ -71,6 +76,22 @@ def test_normalize_report_json_strips_only_run_times():
     m1 = {"meta": {"mode": "cleanup", "generatedAt": "2026-12-25T10:00:00+0000", "header": "cleanup: state.json written 5 min ago (x)"}}
     m2 = {"meta": {"mode": "cleanup", "generatedAt": "2026-12-25T10:01:00+0000", "header": "cleanup: state.json written 6 min ago (x)"}}
     assert normalize_report_json("cleanup", m1) == normalize_report_json("cleanup", m2)
+
+
+def test_every_report_runs_on_the_fixtures_own_sheets(tmp_path: Path, monkeypatch, capsys):
+    """The parity check must not depend on the network: a sheet the fixture lacks would be downloaded."""
+    asked: list[str] = []
+
+    def no_download(url: str, timeout: int = 60):
+        asked.append(url)
+        raise OSError(f"offline: {url}")
+
+    monkeypatch.setattr(adv, "http_get", no_download)
+    state_path, cache_dir, itemodr_path = build_synthetic_fixture(tmp_path)
+    for mode, report_args, json_path in report_specs(state_path, cache_dir, itemodr_path, tmp_path):
+        assert adv.run(report_args) == 0, mode
+        assert json_path.is_file(), mode
+    assert asked == []
 
 
 def test_build_isolated_env_strips_python_from_path(tmp_path: Path, monkeypatch):

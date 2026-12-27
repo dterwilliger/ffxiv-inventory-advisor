@@ -145,11 +145,25 @@ internal sealed class StatusWindow : Window
             ImGui.TextColored(WarningColor, mismatch);
     }
 
+    private static string FreeText(PlaceRow row) => row.Place.Free is { } free ? $"{free} free" : string.Empty;
+
+    /// <summary>What can go from the place, or why its slots are not known.</summary>
+    private static (string Text, Vector4? Color) RestText(PlaceRow row) =>
+        row.Place.Free is null ? (row.Place.Hint ?? string.Empty, WarningColor)
+        : row.Safe.Count > 0 ? ($"{row.Safe.Count} safe", SafeColor)
+        : row.Move.Count > 0 ? ($"{row.Move.Count} to move", null)
+        : (string.Empty, null);
+
     private void DrawRows(PluginStatus status, bool busy)
     {
         var now = DateTime.UtcNow;
         var font = ImGui.GetFontSize();
+        var padding = ImGui.GetStyle().FramePadding;
         ImGui.Spacing();
+        var right = ImGui.GetContentRegionMax().X - ImGui.GetStyle().ItemSpacing.X;
+        var counted = status.Rows.Where(r => r.Place.Free is not null).ToList();
+        var freeWidth = counted.Select(r => ImGui.CalcTextSize(FreeText(r)).X).DefaultIfEmpty().Max();
+        var restWidth = counted.Select(r => ImGui.CalcTextSize(RestText(r).Text).X).DefaultIfEmpty().Max();
         foreach (var row in status.Rows)
         {
             var place = row.Place;
@@ -157,35 +171,23 @@ internal sealed class StatusWindow : Window
             var age = place.ReadAtUtc is { } seen && now - seen > TimeSpan.FromDays(1)
                 ? $"  ({RetainerStatusText.FormatAge(seen, now)})"
                 : string.Empty;
+            var name = place.Name + age;
+            var rest = RestText(row);
+            // A header's name starts after its arrow; a row that does not open has none.
+            var nameEnd = ImGui.GetCursorPosX() + (opens ? font + (3 * padding.X) : 0) + ImGui.CalcTextSize(name).X;
+            var hintAt = right - ImGui.CalcTextSize(rest.Text).X;
+            var columns = place.Free is null
+                ? new CountColumns(0, hintAt, Under: !RowLayout.FitsBeside(nameEnd, hintAt, gap: font))
+                : RowLayout.Counts(nameEnd, right, freeWidth, restWidth, gap: font);
+            var top = ImGui.GetCursorPosY() + padding.Y + (columns.Under ? ImGui.GetTextLineHeight() : 0);
             var open = ImGui.CollapsingHeader(
-                $"{place.Name}{age}###place-{place.Name}",
+                $"{name}{(columns.Under ? "\n " : string.Empty)}###place-{place.Name}",
                 opens ? ImGuiTreeNodeFlags.None : ImGuiTreeNodeFlags.Leaf);
 
-            var right = ImGui.GetContentRegionMax().X;
-            if (place.Free is { } free)
-            {
-                ImGui.SameLine(right - (font * 13));
-                var low = free <= status.LowLine;
-                if (low)
-                    ImGui.TextColored(WarningColor, $"{free} free");
-                else
-                    ImGui.TextUnformatted($"{free} free");
-                if (row.Safe.Count > 0)
-                {
-                    ImGui.SameLine(right - (font * 6));
-                    ImGui.TextColored(SafeColor, $"{row.Safe.Count} safe");
-                }
-                else if (row.Move.Count > 0)
-                {
-                    ImGui.SameLine(right - (font * 6));
-                    ImGui.TextUnformatted($"{row.Move.Count} to move");
-                }
-            }
-            else if (place.Hint is { } hint)
-            {
-                ImGui.SameLine(Math.Max(font * 8, right - ImGui.CalcTextSize(hint).X - font));
-                ImGui.TextColored(WarningColor, hint);
-            }
+            var below = ImGui.GetCursorPos();
+            DrawAt(columns.Free, top, FreeText(row), place.Free <= status.LowLine ? WarningColor : null);
+            DrawAt(columns.Rest, top, rest.Text, rest.Color);
+            ImGui.SetCursorPos(below);
 
             if (!open || !opens)
                 continue;
@@ -208,10 +210,21 @@ internal sealed class StatusWindow : Window
         }
     }
 
+    private static void DrawAt(float x, float y, string text, Vector4? color)
+    {
+        if (text.Length == 0)
+            return;
+        ImGui.SetCursorPos(new Vector2(x, y));
+        if (color is { } tint)
+            ImGui.TextColored(tint, text);
+        else
+            ImGui.TextUnformatted(text);
+    }
+
     private void DrawPlaced(PluginStatus status, PlacedItem item)
     {
         ImGui.PushID($"{item.Held.Container}:{item.Held.Slot}");
-        this.DrawItem(status, item.Entry, item.Held.Quantity, item.To is { } to ? $"to {to}" : item.At, item.Reason);
+        this.DrawItem(status, item.Entry, item.Held.Quantity, item.Position, item.Reason);
         ImGui.PopID();
     }
 
@@ -219,17 +232,18 @@ internal sealed class StatusWindow : Window
     private void DrawItem(PluginStatus status, VerdictEntry entry, int quantity, string at, string reason)
     {
         var view = TodoItemChoices.Describe(entry, status.Kept, status.GlamourYes, status.GlamourNo);
-        var name = entry.Hq ? $"{entry.Name} HQ" : entry.Name;
+        var name = (entry.Hq ? $"{entry.Name} HQ" : entry.Name) + (quantity > 1 ? $" x {quantity}" : string.Empty);
         var keep = view.IsKept ? "Stop keeping" : "Keep";
         var keepAt = ImGui.GetContentRegionMax().X - ImGui.CalcTextSize(keep).X - (2 * ImGui.GetStyle().FramePadding.X);
         var spacing = ImGui.GetStyle().ItemSpacing.X;
         var right = keepAt - spacing;
         var width = ImGui.CalcTextSize(at).X;
-        // The position stands beside the name; one too long for that goes under it.
-        var beside = at.Length > 0 && width < ImGui.GetFontSize() * 10;
+        // The position stands beside the name where both fit on one line, else under it.
+        var beside = at.Length > 0
+                     && RowLayout.FitsBeside(ImGui.GetCursorPosX() + ImGui.CalcTextSize(name).X, right - width, spacing);
         ImGui.BeginGroup();
         ImGui.PushTextWrapPos(beside ? right - width - spacing : right);
-        ImGui.TextUnformatted(quantity > 1 ? $"{name} x {quantity}" : name);
+        ImGui.TextUnformatted(name);
         ImGui.PopTextWrapPos();
         if (at.Length > 0)
         {

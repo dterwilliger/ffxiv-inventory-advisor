@@ -90,8 +90,9 @@ warning or failure is written out.
 Under it is one row per place: Bags, Saddlebag, each retainer, then an armoury kind with 3 or fewer free slots, and the
 armoire or glamour dresser only when never opened or not for a week. A row shows its free slots and safe stacks, or how
 many can move when nothing there is safe; free slots are amber at the chat warning's line. Opened, it lists the safe
-stacks with their position and **Keep**, then **To move**. Counts compare the live containers with `verdicts.json`'s
-`stacks`: a retainer that is not open is counted as last read, a stack that moved stays safe only where the entry has
+stacks with their position and **Keep**, then **To move** with where each stack is and goes. Counts compare the live
+containers with `verdicts.json`'s `stacks`: a retainer that is not open is counted as last read and its market
+listings are not counted, a stack that moved stays safe only where the entry has
 `anyCopy`, and pointing at an item shows its reason.
 
 Below are **Find an item**, **Your call** (what waits on an answer), **Recipes ready** and **Settings**: **Show advice
@@ -121,8 +122,8 @@ Forces an immediate write and prints one chat line, e.g.
 
 `/invadvisor open` opens the window and `/invadvisor close` closes it. Both work at any time, logged in or not, and write nothing.
 
-`/invadvisor refresh` saves `state.json` and starts the packed advisor (`verdicts`) off-thread, respecting the **Look up
-market prices** setting, and prints the result or error in chat when finished.
+`/invadvisor refresh` saves `state.json` and starts the packed advisor (`verdicts`) off-thread, respecting the
+**Market prices** setting, and prints the result or error in chat when finished.
 
 `/invadvisor recommend` asks the game's Equip Recommended Gear for every class and job again (it
 normally runs by itself about 10 seconds after the armoury chest or equipped gear stops changing),
@@ -414,7 +415,7 @@ mouse click on a crowded summoning bell selects the players standing on it.
   macro that sends chat still would. A refused chat command is one warning in `dalamud.log`, with the message left out:
   `command.txt refused, /tell sends chat to other players, which this file never does`.
 
-Both write a line to `dalamud.log` (`Interacted with ...`, `Ran text command ...`). Since 0.8.1.0 (#55) `interact.txt` targets the object first, interacts without the line-of-sight check, and logs `Interacted with ... ; the game shows it open` only once the game reports an Occupied state (a Summoning Bell sets OccupiedSummoningBell). If nothing opens within 3 seconds it tries the game's `OpenObjectInteraction` once, and if that fails too it logs a warning that the game refused, with the return value. Before 0.8.1.0 the success line was written whether or not anything opened. Checked on Dalamud 15.0.3.7, game 2026.10.06 (2026-10-15): the bell opened 3 times out of 3 from 3.6 yalms with the game in the background, and was refused from 8.2 yalms (out of range).
+Both write a line to `dalamud.log` (`Interacted with ...`, `Ran text command ...`). Since 0.8.1.0 (#55) `interact.txt` targets the object first, interacts without the line-of-sight check, and logs `Interacted with ... ; the game shows it open` only once the game reports an Occupied state (a Summoning Bell sets OccupiedSummoningBell). It tries once per file: if nothing opens within 3 seconds it logs one warning that the game refused, with the return value, and does not try again. Before 0.8.1.0 the success line was written whether or not anything opened. Checked on Dalamud 15.0.3.7, game 2026.10.06 (2026-10-15): the bell opened 3 times out of 3 from 3.6 yalms with the game in the background, and was refused from 8.2 yalms (out of range).
 
 `login.txt` (0.8.1.0, #59) works before login, at character select: the plugin finds the character whose name starts with the file's text, sends the character list the same click event a mouse click sends, answers Yes to the "Log in?" prompt, and logs `login.txt: logged in as ...` once the character is in the world (or the step it stopped at, after 30 s to reach the prompt and 2 minutes to load). The game window can stay in the background. Tried 2026-10-15 12:31 with the game in the background: logged in after 43 s. Anyone who can
 write to the plugin config folder can use them, which includes anyone with an SSH session as that

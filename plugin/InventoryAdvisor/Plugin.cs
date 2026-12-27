@@ -978,7 +978,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     /// <summary>An interaction from interact.txt waiting to be confirmed: the game shows an
     /// Occupied condition (a Summoning Bell sets OccupiedSummoningBell) once it has gone through.</summary>
-    private (string Name, ulong ObjectId, float Distance, ulong Result, bool Fallback, DateTime DeadlineUtc)? pendingInteraction;
+    private readonly PendingInteraction pendingInteraction = new();
 
     private bool IsOccupied() =>
         this.condition[ConditionFlag.OccupiedSummoningBell] || this.condition[ConditionFlag.OccupiedInEvent]
@@ -988,41 +988,23 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Target the object first, as a click would, then interact without the line-of-sight check: since
     // Dalamud 15.0.3.7 / game 2026.10.06 the old call (no target, line of sight checked) returned
     // without opening the bell (#55). Success is logged only once the game shows it is occupied.
-    private void Interact(Dalamud.Game.ClientState.Objects.Types.IGameObject target, string name, float distance, bool fallback)
+    private void Interact(Dalamud.Game.ClientState.Objects.Types.IGameObject target, string name, float distance)
     {
         var system = FFXIVClientStructs.FFXIV.Client.Game.Control.TargetSystem.Instance();
         var obj = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)target.Address;
         system->Target = obj;
-        ulong result = 0;
-        if (fallback)
-            system->OpenObjectInteraction(obj);
-        else
-            result = system->InteractWithObject(obj, false);
-        this.pendingInteraction = (name, target.GameObjectId, distance, result, fallback, DateTime.UtcNow.AddSeconds(3));
+        this.pendingInteraction.Begin(name, distance, () => system->InteractWithObject(obj, false), DateTime.UtcNow);
     }
 
     private void CheckPendingInteraction(DateTime now)
     {
-        if (this.pendingInteraction is not { } p)
+        if (this.pendingInteraction.Check(now, this.IsOccupied()) is not { } p)
             return;
-        var how = p.Fallback ? "OpenObjectInteraction" : $"InteractWithObject returned {p.Result}";
-        if (this.IsOccupied())
-        {
-            this.pendingInteraction = null;
+        var how = $"InteractWithObject returned {p.Result}";
+        if (p.Opened)
             this.log.Information("Interacted with {Name} at {Distance:F1} yalms ({How}); the game shows it open", p.Name, p.Distance, how);
-            return;
-        }
-        if (now < p.DeadlineUtc)
-            return;
-        this.pendingInteraction = null;
-        var target = this.objectTable.FirstOrDefault(o => o != null && o.GameObjectId == p.ObjectId);
-        if (!p.Fallback && target != null)
-        {
-            this.log.Warning("interact.txt: {Name} did not open within 3 s ({How}); trying OpenObjectInteraction", p.Name, how);
-            this.Interact(target, p.Name, p.Distance, fallback: true);
-            return;
-        }
-        this.log.Warning("interact.txt: {Name} at {Distance:F1} yalms did not open within 3 s ({How}); the game refused the interaction", p.Name, p.Distance, how);
+        else
+            this.log.Warning("interact.txt: {Name} at {Distance:F1} yalms did not open within 3 s ({How}); the game refused the interaction", p.Name, p.Distance, how);
     }
 
     // Automation hooks for any script or tool driving the game (2026-09-27). Synthesized keyboard
@@ -1060,7 +1042,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     var distance = System.Numerics.Vector3.Distance(target.Position, me!.Position);
                     if (!target.IsTargetable)
                         this.log.Warning("interact.txt: {Name} at {Distance:F1} yalms is not targetable right now", name, distance);
-                    this.Interact(target, name, distance, fallback: false);
+                    this.Interact(target, name, distance);
                 }
             }
             catch (Exception ex)
@@ -1145,8 +1127,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         this.log.Information("Automation triggers turned {State} with /invadvisor triggers", on ? "on" : "off");
         if (!on)
         {
-            // An interaction or login still in progress would otherwise carry on (or retry) when they are turned on again.
-            this.pendingInteraction = null;
+            // An interaction or login still in progress would otherwise carry on when they are turned on again.
+            this.pendingInteraction.Drop();
             this.pendingLogin = null;
             this.chatGui.Print("Automation trigger files are off (read-only): open_recipe.txt, interact.txt, command.txt and login.txt are ignored.", ChatTag);
             return;

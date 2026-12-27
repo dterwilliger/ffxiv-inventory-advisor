@@ -19,7 +19,11 @@ internal sealed record Place(
     DateTime? ReadAtUtc = null);
 
 /// <summary>A held stack the window lists. To is where a move takes it; Reason is what pointing at it shows.</summary>
-internal sealed record PlacedItem(VerdictEntry Entry, HeldStack Held, string At, string? To, string Reason);
+internal sealed record PlacedItem(VerdictEntry Entry, HeldStack Held, string At, string? To, string Reason)
+{
+    /// <summary>Where it is, and for a move where it goes; the armoury has no saved positions.</summary>
+    public string Position => this.To is null ? this.At : $"{this.At} to {this.To}".TrimStart();
+}
 
 internal sealed record PlaceRow(Place Place, IReadOnlyList<PlacedItem> Safe, IReadOnlyList<PlacedItem> Move);
 
@@ -55,10 +59,10 @@ internal static class Places
     {
         foreach (var retainer in known)
         {
-            yield return retainer.Items is { } items
-                ? new Place(retainer.Name,
-                    RetainerSlots - items.Count(s => s.Container.StartsWith("RetainerPage", StringComparison.Ordinal)),
-                    items, retainer.Name, ReadAtUtc: retainer.SeenAtUtc)
+            // Market listings and what the retainer wears take none of the 175 slots.
+            var stacks = retainer.Items?.Where(s => s.Container.StartsWith("RetainerPage", StringComparison.Ordinal)).ToList();
+            yield return stacks is not null
+                ? new Place(retainer.Name, RetainerSlots - stacks.Count, stacks, retainer.Name, ReadAtUtc: retainer.SeenAtUtc)
                 : new Place(retainer.Name, null, [], retainer.Name, "open at a bell");
         }
 

@@ -180,6 +180,19 @@ def test_a_price_shows_only_on_a_stack_worth_ten_thousand(cache, tmp_path, price
     assert lines[f"{tk.MATERIA}:nq"]["line"] == "Safe to remove: materia"
 
 
+@pytest.mark.parametrize("item", [tk.PIECE, tk.COPPER_ORE])   # no recipe uses it; every recipe is made
+def test_a_spare_stack_over_an_amount_rule_shows_its_price_too(cache, tmp_path, prices, monkeypatch, item):
+    """The item reads KEEP, but its spare stack is for sale and worth 30 x 500 gil; one of 10 is not."""
+    monkeypatch.setattr(adv, "fetch_aggregated", lambda scope, ids: {"results": [
+        {"itemId": i, "nq": {"averageSalePrice": {"world": {"price": 500}}}} for i in ids]})
+    keep = tk._keep_file(tmp_path, amounts={str(item): {"stacks": 1, "of": 99}})
+    state = tk._state(tmp_path, ironkeeper=[(item, 99), (item, 30), (item, 10)])
+    line = tk._run(["verdicts"], state, cache, keep, tmp_path, "--no-shops", "--no-positions")["verdicts"][f"{item}:nq"]
+    assert (line["action"], [(st["amount"], st["line"]) for st in line["stacks"]]) == ("KEEP", [
+        (99, "Keep: your rule"), (30, "Safe to remove: beyond your rule, sells at 1,099"),
+        (10, "Safe to remove: beyond your rule")])
+
+
 def test_an_average_never_stands_in_for_the_price_to_ask(cache, tmp_path, prices, monkeypatch):
     """TOF-61's rule, never a guessed price: with the live boards out, a dear stack shows no price."""
     monkeypatch.setattr(adv, "fetch_aggregated", lambda scope, ids: {"results": [
@@ -246,6 +259,21 @@ def test_gear_leaves_only_when_nothing_about_it_is_open(cache, tmp_path, answers
                       armoire={"complete": True, "items": []}, progress={"grandCompanyRank": 0}, **extra)
     line = _lines(cache, tmp_path, state, "--no-market", "--answers", str(looks))[f"{tk.OLD_HELM}:nq"]
     assert (line["action"], line["askLook"], line["line"], line["remove"]) == said
+
+
+@pytest.mark.parametrize("melds, gearsets, still_open", [
+    ([], [{"id": 0, "name": "Fixture Set", "classJob": "PLD", "items": [{"slot": "Head", "itemId": 100}]}],
+     "a gear set still uses it."),
+    ([{"id": 21, "grade": 1}], [], "materia is still in it."),
+])
+def test_why_gear_is_your_call_reads_as_sentences(cache, tmp_path, melds, gearsets, still_open):
+    looks = tmp_path / "glamour.json"
+    looks.write_text('{"yes": [], "no": [100]}', encoding="utf-8")
+    held = [dict(tk._stack(tk.OLD_HELM, 1, 0), materia=melds), tk._stack(tk.NEW_HELM, 1, 1)]
+    state = tk._state(tmp_path, inventory=held, armoire={"complete": True, "items": []},
+                      progress={"grandCompanyRank": 0}, gearsets=gearsets)
+    line = _lines(cache, tmp_path, state, "--no-market", "--answers", str(looks))[f"{tk.OLD_HELM}:nq"]
+    assert line["summary"].startswith(f"Your call: {still_open} If not, put it on the market board (")
 
 
 def test_a_bag_stack_a_retainer_can_take_is_marked_to_move(cache, tmp_path):

@@ -2662,17 +2662,24 @@ def joins_elsewhere(inv: Inventory, data: StaticData, crafts: dict[int, dict], l
     return out
 
 
-def material_stacks(payload: dict, out: dict, cheap: set[tuple[str, int, bool]], gear: Container[str]) -> None:
+def spare_items(inv: Inventory, data: StaticData, rules: KeepRules, needs: Container[int],
+                keepers: Container[int]) -> set[int]:
+    """Items whose stacks over the player's amount can go: the amount is the proof, unless something
+    else still speaks for the item."""
+    return {i for i in rules.amounts if i not in needs and i not in keepers and not always_kept(data, i)
+            and (inv.completed is not None or not data.uses.get(i))}
+
+
+def material_stacks(payload: dict, out: dict, cheap: set[tuple[str, int, bool]], gear: Container[str],
+                    needs: dict, keepers: Container[int], spares: Container[int]) -> None:
     """line, remove and stacks for every line that is not bagmess's own."""
     inv, data, rules, held = out["inv"], out["data"], out["rules"], out["held"]
-    needs = {} if inv.completed is None else log_needs(data, inv.completed, out["all_recipes"])
     entries: dict[str, list[Entry]] = defaultdict(list)
     total: Counter = Counter()
     for e in inv.entries:
         if cleanup_group(e) is not None:
             entries[verdict_key(e.item_id, e.hq)].append(e)
             total[e.item_id] += e.quantity
-    keepers = unlock_keepers(inv, data, inv.unlocks or {}, set(total))
     try:
         layout = load_layout()
     except LayoutError as e:
@@ -2682,10 +2689,10 @@ def material_stacks(payload: dict, out: dict, cheap: set[tuple[str, int, bool]],
     market = {}
     if out["market"] is not None:
         try:
-            # Only a sell line shows a price, and cleanup has already asked for what it sells.
+            # By price to ask, not by action: an amount rule's spare stack is for sale though its item reads KEEP.
             market = get_market(out["cache_dir"], out["scope"], {
                 line["itemId"] for key, line in payload["verdicts"].items()
-                if key not in gear and line["action"] == "LIST"} & out["marketable"])
+                if key not in gear and line["askPrice"]} & out["marketable"])
         except Exception as e:  # the advice stands without a price
             log(f"market lookup failed ({e}); continuing without prices")
 
@@ -2697,11 +2704,7 @@ def material_stacks(payload: dict, out: dict, cheap: set[tuple[str, int, bool]],
         if not stored:
             line.update(line=LISTED_LINE, remove=decision.KEEP, stacks=[])
             continue
-        # The player's amount is proof for what is over it, unless something else still speaks for the item.
-        spare = (item_id in rules.amounts and item_id not in needs
-                 and (inv.completed is not None or not data.uses.get(item_id))
-                 and item_id not in keepers and not always_kept(data, item_id))
-        why = "spare" if spare else out["proof"](item_id)
+        why = "spare" if item_id in spares else out["proof"](item_id)
         decided, stacks, cheap_here = [], [], False
         for e in stored:
             group = cleanup_group(e)[0]
@@ -2727,8 +2730,8 @@ def material_stacks(payload: dict, out: dict, cheap: set[tuple[str, int, bool]],
             stacks.append(stack)
         def reason(d: str, units: int) -> str:
             if d == decision.SAFE:
-                average = decision.average_price(market.get(item_id), hq) if action == "LIST" else None
-                return decision.safe_line(why, units, average, line.get("askPrice"))
+                return decision.safe_line(why, units, decision.average_price(market.get(item_id), hq),
+                                          line["askPrice"])
             if d == decision.ASK:
                 return "Not checked yet: keep it" if inv.completed is None else "Your call: no rule covers it"
             return keep_line(data, rules, item_id, action, needs, total[item_id], keepers, cheap_here)
@@ -2782,7 +2785,14 @@ def export_payload(args: argparse.Namespace, out: dict) -> dict:
                                  "action": "KEEP", "reason": rules.why(data, item_id), "notes": ""}
                                 for st in stacks]))
     extra, quiet = answer_the_rest(out, {verdict_key(r["itemId"], r["hq"]) for _, group in rows for r in group})
+    needs = {} if inv.completed is None else log_needs(data, inv.completed, out["all_recipes"])
+    keepers = unlock_keepers(inv, data, inv.unlocks or {},
+                             {e.item_id for e in inv.entries if cleanup_group(e) is not None})
+    spares = spare_items(inv, data, rules, needs, keepers)
     sell = {(r["itemId"], bool(r["hq"])) for _, group in rows + extra for r in group if r["action"] == "LIST"}
+    # Whole stacks over an amount are for sale, though no row says so for an item no recipe uses.
+    sell |= {key for key, es in mine.items() if key[0] in spares and key[0] in (out["marketable"] or ())
+             and any(not held.get(id(e), 0) and not cleanup_group(e)[1] for e in es)}
     gear, prices = gear_verdicts(args, inv, data, sell)
     extra = [(name, [r for r in group if verdict_key(r["itemId"], r["hq"]) not in gear]) for name, group in extra]
     payload = build_verdicts_payload(rows + extra, gear=gear, prices=prices,
@@ -2807,7 +2817,7 @@ def export_payload(args: argparse.Namespace, out: dict) -> dict:
             entry["summary"] = f"Keep: {why}"
         entry["action"] = "KEEP"
     cheap = {(name, r["itemId"], r["hq"]) for name, group in rows + extra for r in group if r.get("cheapStack")}
-    material_stacks(payload, out, cheap, gear)
+    material_stacks(payload, out, cheap, gear, needs, keepers, spares)
     for key, line in payload["verdicts"].items():
         if line["action"] == "ASK" and key not in gear:
             line["askLook"] = False   # without it the plugin offers the look buttons on any ASK

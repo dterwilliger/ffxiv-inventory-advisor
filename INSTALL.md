@@ -48,7 +48,7 @@ Retainers, armoire and dresser are remembered. Open one again after you change i
 1. Open a row, or use **Find an item**. Press **Keep** and the advisor stops offering that item. **Stop keeping** undoes it.
 2. Where an item asks **Want this look?** (under **Your call**, or in **Find an item**), press **Yes** or **No**. **Undo** clears your answer.
 
-A line that says **Kept by your rule** comes from a kind or an amount set with the [keep commands](advisor/README.md#keep-rules); change it there.
+A line that says **Keep: your rule** comes from a kind or an amount set with the [keep commands](advisor/README.md#keep-rules); change it there.
 
 Answers apply to all copies, including high quality, across characters on this PC. They only change recommendations. **No** never discards anything.
 

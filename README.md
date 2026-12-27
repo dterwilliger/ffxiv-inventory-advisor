@@ -25,7 +25,7 @@ Open your storage, press **Refresh** in the plugin window (or type `/invadvisor 
 - **Only the level-by-level crafting log counts.** A material is safe to let go when every recipe on your crafting log's level pages that needs it, directly or through other items, is done. Master, housing and dye recipes are not goals.
 - **Crafting beats selling.** If a material can only usefully become one thing and you can make it, the advice is to craft it.
 - **List rather than vendor.** Anything the market board takes is `LIST`, even if it sells for 1 gil, except part of a cheap stack over 99, which is `KEEP`. You may decide something else is not worth a market slot.
-- **Sell advice shows the price to ask.** Just under the second cheapest other seller, HQ against HQ; your own listings do not count. With prices off or a failed lookup it says `no price`.
+- **A price shows only on a stack worth 10,000 gil or more.** It is the price to ask: just under the second cheapest other seller, HQ against HQ; your own listings do not count. With prices off or a failed lookup, no line shows one.
 - **Safe to remove needs proof.** Every crafting log recipe that needs the item is made, or only other recipes use it, or nothing does and it has no use of its own. Without proof the advisor leaves it to you.
 - **Empty market boards are priced high.** With at most one other seller, the price is 50,000 gil (or more, when the wider region pays more).
 - **Gear is kept by default.** A piece stays if it is the best you own for any of your jobs, now or at a later level.

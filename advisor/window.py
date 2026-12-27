@@ -61,12 +61,14 @@ def _number(row: dict, column: str) -> int:
 
 
 def load_gear_stats(csv_dir: Path) -> dict:
-    """What each item adds to Craftsmanship and Control, NQ and HQ, its item level's amounts, what
-    each materia adds, and each slot's share of the item level's amount."""
+    """What each piece of gear adds to Craftsmanship and Control, NQ and HQ, its item level's amounts,
+    what each materia adds, and each slot's share of the item level's amount."""
     levels = {_number(r, "#"): r for r in adv.read_sheet(csv_dir / "ItemLevel.csv")}
     params = {_number(r, "#"): r for r in adv.read_sheet(csv_dir / "BaseParam.csv")}
     items = {}
     for row in adv.read_sheet(csv_dir / "Item.csv"):
+        if not _number(row, "EquipSlotCategory"):
+            continue
         nq: Counter = Counter()
         hq: Counter = Counter()
         for i in range(6):
@@ -76,8 +78,8 @@ def load_gear_stats(csv_dir: Path) -> dict:
             special = _number(row, f"BaseParamSpecial[{i}]")
             if special in (CRAFTSMANSHIP, CONTROL):
                 hq[special] += _number(row, f"BaseParamValueSpecial[{i}]")
-        if nq:
-            items[_number(row, "#")] = (nq, nq + hq, levels.get(_number(row, "LevelItem"), {}))
+        # A piece that adds neither by itself, such as a CP accessory, can still carry melds that do.
+        items[_number(row, "#")] = (nq, nq + hq, levels.get(_number(row, "LevelItem"), {}))
     materia = {}
     for row in adv.read_sheet(csv_dir / "Materia.csv"):
         param = _number(row, "BaseParam")

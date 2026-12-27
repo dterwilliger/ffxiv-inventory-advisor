@@ -20,7 +20,7 @@ public sealed class PlacesTests
           "stacks": [ { "container": "Inventory1", "slot": 1, "amount": 1, "decision": "safe", "line": "Safe to remove: no job needs it" },
                       { "container": "Inventory1", "slot": 2, "amount": 1, "decision": "ask", "line": "Your call: want this look?" } ] },
         "5057:nq": { "itemId": 5057, "hq": false, "name": "Copper Ingot", "action": "KEEP", "summary": "Keep", "line": "Keep: recipes need 1 of 9", "remove": "keep",
-          "stacks": [ { "container": "Inventory1", "slot": 3, "amount": 9, "decision": "move", "to": "Kitaret" },
+          "stacks": [ { "container": "Inventory1", "slot": 3, "amount": 9, "decision": "move", "to": "Kitaret", "at": "tab 1, 9" },
                       { "container": "RetainerPage1", "slot": 0, "amount": 1, "decision": "keep", "retainer": "Kitaret" } ] }
       }
     }
@@ -41,7 +41,16 @@ public sealed class PlacesTests
         Assert.Equal(
             [("Copper Ore", "tab 1, 4", "Safe to remove: every recipe made"), ("Old Test Helm", "", "Safe to remove: no job needs it")],
             row.Safe.Select(i => (i.Entry.Name, i.At, i.Reason)));
-        Assert.Equal([("Copper Ingot", "Kitaret")], row.Move.Select(i => (i.Entry.Name, i.To!)));
+        Assert.Equal([("Copper Ingot", "tab 1, 9 to Kitaret")], row.Move.Select(i => (i.Entry.Name, i.Position)));
+        Assert.Equal(["tab 1, 4", ""], row.Safe.Select(i => i.Position));
+    }
+
+    [Fact]
+    public void A_move_from_a_place_without_saved_positions_says_only_where_it_goes()
+    {
+        var ring = new HeldStack("ArmoryRings", 0, 101, false, 1);
+
+        Assert.Equal("to armoire", new PlacedItem(new VerdictEntry(), ring, At: "", To: "armoire", Reason: "").Position);
     }
 
     // Proof of the item covers any stack of it; copies decided one by one must still be where they were.
@@ -77,6 +86,18 @@ public sealed class PlacesTests
 
         Assert.Single(Places.Row(new Place("Kitaret", 174, [stack], "Kitaret"), verdicts, null).Safe);
         Assert.Empty(Places.Row(new Place("Ironkeeper", 174, [stack], "Ironkeeper"), verdicts, null).Safe);
+    }
+
+    [Fact]
+    public void Market_listings_and_worn_gear_are_not_a_retainers_slots()
+    {
+        var kitaret = new KnownRetainer("Kitaret",
+            [new("RetainerPage1", 0, 5106, false, 20), new("RetainerMarket", 0, 5106, false, 20), new("RetainerEquippedItems", 0, 5106, false, 1)],
+            SeenAtUtc: null);
+
+        var place = Assert.Single(Places.Retainers(listed: 1, [kitaret]));
+        Assert.Equal(174, place.Free);
+        Assert.Equal("RetainerPage1", Assert.Single(Places.Row(place, Verdicts, kept: null).Safe).Held.Container);
     }
 
     // TOF-74's game test: the list was in container order, which cannot be walked on screen.

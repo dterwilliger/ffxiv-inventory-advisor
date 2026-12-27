@@ -305,6 +305,8 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
     [Fact]
     public void ProcessorTimes_measures_this_pc_and_says_nothing_without_two_readings()
     {
+        // 25 of the 100 units that passed were idle.
+        Assert.Equal(0.75, ProcessorTimes.BusyShare(new ProcessorTimes(1_000, 5_000), new ProcessorTimes(1_025, 5_100))!.Value, 6);
         Assert.Null(ProcessorTimes.BusyShare(null, new ProcessorTimes(1, 2)));
         Assert.Null(ProcessorTimes.BusyShare(new ProcessorTimes(1, 2), new ProcessorTimes(1, 2)));
         if (!OperatingSystem.IsWindows())
@@ -316,7 +318,7 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
         var elapsed = TimeSpan.FromTicks(after!.Value.Total - before!.Value.Total);
 
         Assert.True(elapsed >= TimeSpan.FromSeconds(0.1 * Environment.ProcessorCount), $"Only {elapsed} passed over all cores.");
-        Assert.InRange(ProcessorTimes.BusyShare(before, after)!.Value, 0, 1);
+        Assert.NotNull(ProcessorTimes.BusyShare(before, after));
     }
 
     [Fact]

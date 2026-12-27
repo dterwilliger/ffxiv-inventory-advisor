@@ -981,7 +981,7 @@ def apply_sell(verdicts: list[Verdict], data: GearData, market: dict[int, dict |
         v.trace.append(("S", True, f"{v.action}: {v.why}"))
 
 
-GAP_WHY = {"look": "want its look?", "gearset": "a gear set still uses it", "materia": "materia is still in it"}
+GAP_WHY = {"look": "want its look?", "gearset": "a gear set still uses it.", "materia": "materia is still in it."}
 ROUTE_WORDS = {EXPERT: "hand it in for seals", DESYNTH: "desynthesize it", "LIST": "put it on the market board",
                "VENDOR": "sell it to a shop", "DISCARD": "discard it"}
 
