@@ -1,8 +1,8 @@
 {
   "Author": "dterwilliger",
   "Name": "Inventory Advisor",
-  "Punchline": "Saves your inventory for the advisor and shows its advice when you hover an item.",
-  "Description": "Companion plugin for the FFXIV Inventory Advisor. Every 30 seconds while logged in (or on /invadvisor) it writes state.json to the plugin config folder: completed recipes, gathered items, caught fish, unlocked mounts/minions/orchestrion rolls, every player inventory container, job levels, gearsets, any retainer inventories seen, the last armoire and glamour dresser contents seen, and the game's own Recommended Gear picks per class and job. Read-only by default. Press Open for the status window: what has been saved, whether there is advice, and which storage you still need to open. The advice itself is made by the advisor program outside the game.",
+  "Punchline": "Tells you what to sell, craft or keep when you hover an item.",
+  "Description": "FFXIV Inventory Advisor. Open your storage, press Refresh advice in the plugin window (or type /invadvisor refresh), and open To do or hover a crafting material or piece of gear to see what to do with it and why. Includes the advisor and its own Python runtime, so no separate install or terminal is needed. Read-only by default: nothing acts in the game, and only Refresh and answers in To do go online.",
   "RepoUrl": "https://github.com/dterwilliger/ffxiv-inventory-advisor",
   "InternalName": "InventoryAdvisor",
   "AssemblyVersion": "0.8.0.0",

@@ -2,51 +2,36 @@
 
 **Your bags are full. This tells you what to do with each item, and why.**
 
-It has two parts:
-
-1. **The plugin**, `Inventory Advisor`, installed from inside the game. It notes down what you own and what you have crafted.
-2. **The advisor**, a small program you run on your PC. It reads those notes and says what to sell, craft or keep.
+Install the **Inventory Advisor** plugin inside Final Fantasy XIV. It notes down what you own and what you have crafted, and includes the advisor inside the plugin—so you do not need to install Python or open a terminal to read advice or mark items to keep.
 
 It only gives advice. It does not move, sell or throw away anything for you.
 
-Once you have run the advisor's `verdicts` command, hovering a crafting material or a piece of gear in game shows its advice:
+Open your storage, press **Refresh advice** in the plugin window (or type `/invadvisor refresh`), and hover a crafting material or piece of gear in game to see its advice:
 
 ![A tooltip in the game inventory reading LIST: all 2 level-log recipes done, 300 gil](docs/images/hover-advice.png)
 
-In game, **Open** on Inventory Advisor in `/xlplugins` shows what the plugin has saved, how old your advice is, and which storage you still need to open.
+In game, type `/invadvisor open` (or click **Open** on Inventory Advisor in `/xlplugins`) to open the window, and `/invadvisor close` to close it: it shows the **Refresh advice** button, how old your advice is, what has been saved, and which storage you still need to open.
 
-**Start here: [Install and first use](INSTALL.md).** You do not need to know how to program. You will type a few commands into a terminal window, and the guide shows each one.
+Under **To do**, search for an item or open an action group. Each entry tells you how many you have, where to find them and why. Press **Keep** or **Stop keeping** to change your choice. Wherever gear asks about its look—including under **Review before deciding**, **Save for an outfit**, multi-copy entries under **Keep**, or gear already answered—answer or change **Want this look?** with **Yes**, **No** or **Clear answer**. [Make it yours](INSTALL.md#make-it-yours) explains how answers change advice.
 
-## What you can ask it
-
-Each line is one command. Type it in a terminal opened in this folder ([how](INSTALL.md#3-open-a-terminal-in-the-advisor-folder)).
-
-| I want to know... | Command |
-|---|---|
-| which crafting materials I can get rid of | `python advisor\advisor.py cleanup` |
-| the same, as a numbered to-do list | `python advisor\advisor.py plan` |
-| what to do with all this gear | `python advisor\advisor.py bagmess` |
-| which job to open a gear coffer on | `python advisor\advisor.py coffers` |
-| advice when I hover an item in game | `python advisor\advisor.py verdicts` |
-
-On Linux or macOS, type `python3 advisor/advisor.py ...` instead. [advisor/README.md](advisor/README.md) lists every command and option.
+**Start here: [Install and first use](INSTALL.md).** No programming, no Python install and no terminal needed.
 
 ## Safety and privacy
 
 - **Third-party tools are against Square Enix's rules for FFXIV.** That includes XIVLauncher, Dalamud and every Dalamud plugin, this one too. Use them at your own risk. This project is not affiliated with Square Enix.
-- **Read-only by default.** The plugin reads what you own and writes it to files on your PC. It does not press buttons, move items, sell anything or send chat.
-- **The plugin does not use the internet.** XIVLauncher and Dalamud do, to install and update it.
-- **The advisor downloads two things:** game item data from GitHub, and market prices from [Universalis](https://universalis.app/). Price requests carry item numbers and a world name, not your character's name. `--no-market` turns price lookups off.
-- **What the files hold:** your character's name and world, your items, retainers, gil and progress. Look before you share one.
-- **One optional feature can act in the game.** It is for people who write their own scripts, and it is off unless you type `/invadvisor triggers on`. While on, any program that can write to the plugin's folder can make your character use objects, run commands that start with `/` and log in. It refuses the game's chat commands, such as `/say`, `/tell` and `/party`. Leave it off if you are not sure. Type `/invadvisor triggers` to check.
+- **Read-only by default.** The plugin reads what you own and writes it to files on your PC. Pressing **Refresh advice** runs the packed read-only advisor to write `verdicts.json`. Neither one presses buttons, moves items, sells anything or sends chat.
+- **Only a press starts a refresh.** When you answer in **To do**, press **Refresh advice** or type `/invadvisor refresh`, the packed advisor downloads two things as needed: game item data from GitHub, and—while **Look up market prices** is ticked—market prices from [Universalis](https://universalis.app/). Price requests carry item numbers and a world name, not your character's name. Untick **Look up market prices** (or pass `--no-market` in a command) to turn price lookups off. XIVLauncher and Dalamud also use the internet to install and update the plugin.
+- **What the files hold:** your character's name and world, your items, retainers, gil, progress and answers about what to keep and which looks you want. Look before you share one.
+- **One optional feature can act in the game.** It is for people who write their own scripts, and it is off unless you type `/invadvisor triggers on`. While on, any program that can write to the plugin's folder can make your character use objects, run commands that start with `/` and log in. It refuses the game's chat commands, such as `/say`, `/tell` and `/party`. Refresh never writes a trigger file or sends game input. Leave triggers off if you are not sure. Type `/invadvisor triggers` to check.
 
 ## How it decides
 
 - **Only the level-by-level crafting log counts.** A material is safe to let go when every recipe on your crafting log's level pages that needs it, directly or through other items, is done. Master, housing and dye recipes are not goals.
 - **Crafting beats selling.** If a material can only usefully become one thing and you can make it, the advice is to craft it.
-- **List rather than vendor.** Anything the market board takes is `LIST`, even if it sells for 1 gil. You may decide it is not worth a market slot.
+- **List rather than vendor.** Anything the market board takes is `LIST`, even if it sells for 1 gil, except part of a cheap stack over 99, which is `KEEP`. You may decide something else is not worth a market slot.
 - **Empty market boards are priced high.** With at most one other seller, `market` suggests 50,000 gil (or more, when the wider region pays more).
 - **Gear is kept by default.** A piece stays if it is the best you own for any of your jobs, now or at a later level.
+- **What you keep is never offered for sale.** An item, all furnishings or topsoil, or a few stacks of something: see [keep rules](advisor/README.md#keep-rules).
 - **A tie is not an upgrade.** A gearset is only said to need updating for a strictly higher item level.
 
 Every answer comes with its reason. The full rules are in [decisions/](decisions/).
@@ -63,7 +48,7 @@ Every answer comes with its reason. The full rules are in [decisions/](decisions
 | `VENDOR` | Sell it to a shop NPC; the market board will not take it. |
 | `DISCARD` | Nobody buys it. |
 | `USE` | It teaches something you have not learned. Use it. |
-| `KEEP` | Keep this gear. |
+| `KEEP` | Keep it: gear you will wear, something you or your rules keep, or a cheap stack not worth a market slot. |
 | `ARMOIRE`, `DRESSER`, `OUTFIT` | Store it in the armoire, the glamour dresser, or the dresser as part of an outfit. |
 | `EXPERT` | Hand it in to your Grand Company (expert delivery). |
 | `DESYNTH` | Desynthesise it. |
@@ -72,7 +57,7 @@ Every answer comes with its reason. The full rules are in [decisions/](decisions
 | HQ | High quality. |
 | `world`, `dc`, `region` after a price | Where that price was seen: your world, your data center, or your region. |
 
-**Where an item is.** The `where` column can show a position, counting slots left to right, then top to bottom, in rows of five:
+**Where an item is.** In terminal reports, the `where` column can show a position, counting slots left to right, then top to bottom, in rows of five:
 
 | Code | Place |
 |---|---|
@@ -83,9 +68,27 @@ Every answer comes with its reason. The full rules are in [decisions/](decisions
 
 Positions come from the order the game last saved, so they can lag behind right after you move things.
 
+## Extra reports in a terminal (optional)
+
+You do not need a terminal for hover advice. If you also want full printed lists, a session checklist, coffer picks or market pricing, the plugin writes a single command (`advisor.cmd`) in its config folder that uses its packed Python:
+
+```powershell
+& "$env:APPDATA\XIVLauncher\pluginConfigs\InventoryAdvisor\advisor.cmd" cleanup
+```
+
+| I want to know... | Command argument |
+|---|---|
+| which crafting materials I can get rid of | `cleanup` |
+| the same, as a numbered to-do list | `plan` |
+| what to do with all this gear | `bagmess` |
+| which job to open a gear coffer on | `coffers` |
+| advice when I hover an item in game | `verdicts` |
+
+From a source checkout with Python installed, run `python advisor\advisor.py <command>` on Windows or `python3 advisor/advisor.py <command>` on Linux and macOS. [advisor/README.md](advisor/README.md) lists every command and option.
+
 ## For AI agents and scripts
 
-Commands, exit codes, JSON output, `state.json` and `verdicts.json` are described in [advisor/SCRIPTING.md](advisor/SCRIPTING.md).
+Commands, `advisor.cmd`, exit codes, JSON output, `state.json` and `verdicts.json` are described in [advisor/SCRIPTING.md](advisor/SCRIPTING.md).
 
 ## For developers
 

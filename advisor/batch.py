@@ -375,7 +375,7 @@ def run_batch(argv: list[str]) -> int:
         adv.log("state.json has no completedRecipes; batch needs completion data")
         return 2
 
-    csv_dir = adv.ensure_sheets(args.cache_dir, refresh=args.refresh_static)
+    csv_dir = adv.ensure_sheets(args.cache_dir, refresh=args.refresh_static, game_version=inv.game_version)
     data = adv.load_static(csv_dir)
     order = None
     if not args.no_positions:

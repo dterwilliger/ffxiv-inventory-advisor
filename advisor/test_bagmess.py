@@ -1100,7 +1100,10 @@ def test_verdicts_export_carries_gear_beside_materials(sheets, tmp_path, monkeyp
     rc, verdicts = _verdicts_with_gear(sheets, tmp_path, monkeypatch)
     assert rc == 0
     assert verdicts["100:nq"] == {"itemId": 100, "hq": False, "name": "Old Helm", "action": "EXPERT",
-                                  "summary": "EXPERT: green: 250 seals", "marketMin": None}
+                                  "summary": "EXPERT: green: 250 seals", "marketMin": None,
+                                  "quantity": 1, "where": ["Bags"], "askLook": False}
+    assert verdicts["101:nq"]["quantity"] == 2
+    assert verdicts["101:nq"]["where"] == ["Armoury Head", "Bags"]
     assert verdicts["101:nq"]["action"] == "KEEP"
     assert verdicts["101:nq"]["summary"] == ("2 copies differ. KEEP 1 (Armoury Head): best for PLD 50"
                                              " | DESYNTH 1 (Bags): as ARM")
@@ -1195,3 +1198,263 @@ def test_verdicts_export_keeps_materials_when_gear_sheets_are_missing(sheets, tm
     assert rc == 0
     assert "101:nq" not in verdicts and verdicts
     assert "gear is left out of verdicts.json (no network)" in capsys.readouterr().err
+
+
+def test_synced_look_only_applies_without_local_or_explicit_answers(sheets, tmp_path, monkeypatch):
+    """The same gear advice should follow a synced snapshot unless this machine overrides it."""
+    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda *a, **k: sheets)
+    local = tmp_path / "glamour.json"
+    monkeypatch.setattr(bm, "DEFAULT_ANSWERS", local)
+    _verdicts_with_gear(sheets, tmp_path, monkeypatch, glamour={"yes": [100], "no": []})
+    dest = tmp_path / "verdicts.json"
+
+    def helm(*extra):
+        assert adv.run(["verdicts", "--state", str(tmp_path / "state.json"), "--cache-dir", str(tmp_path / "cache"),
+                        "--no-market", "--no-positions", "--no-shops", "--out", str(dest), *extra]) == 0
+        return json.loads(dest.read_text())["verdicts"]["100:nq"]["action"]
+
+    assert helm() == "DRESSER"
+    assert helm("--answers", str(local)) == "EXPERT"
+    bm.save_answers(local, {"yes": set(), "no": {100}})
+    assert helm() == "EXPERT"
+
+
+def test_hover_entries_use_plain_words_while_cli_keeps_command_hints():
+    """In-game hover and To do summaries avoid terminal commands; bagmess CLI keeps them for agents."""
+    none = frozenset()
+    data = make_data(
+        gear(1, "Keepsake Axe", 10, 10, TANKS, slot="MainHand", stats=none, untradable=True),
+        gear(2, "Kept Gloves", 10, 10, TANKS, slot="Hands", stats=none, untradable=True),
+        gear(3, "Artifact Helm", 50, 50, TANKS, rarity=2, price_low=5),
+        gear(4, "Spiritbond Boots", 10, 10, TANKS, slot="Feet", stats=none, untradable=True),
+        gear(5, "Worn Tunic", 10, 10, TANKS, slot="Body", stats=none, untradable=True),
+        gear(9, "Best Helm", 90, 50, TANKS),
+        gear(10, "Best Axe", 90, 50, TANKS, slot="MainHand"),
+        armoire={3},
+    )
+    ps = [
+        piece(0, 1, "ArmoryMainHand"),
+        piece(1, 2, "Inventory1"),
+        piece(2, 3, "ArmoryHead"),
+        piece(3, 4, "Inventory1", spiritbond=bm.FULL_SPIRITBOND),
+        piece(4, 5, "EquippedItems"),
+        piece(5, 5, "Inventory2"),
+        piece(6, 9, "ArmoryHead"),
+        piece(7, 10, "ArmoryMainHand"),
+    ]
+    v, _ = run(ps, data, {"PLD": 55}, kept={2, 4}, armoire_read=False)
+    verdict_list = list(v.values())
+    bm.apply_sell(verdict_list, data, None)
+
+    entries = bm.hover_entries(verdict_list, data, None)
+    assert entries["1:nq"]["action"] == bm.ASK
+    assert entries["1:nq"]["summary"] == (
+        "ASK: nobody buys it: choose in Inventory Advisor "
+        "(Yes recommends the glamour dresser, No recommends discarding, or Keep)"
+    )
+    assert entries["2:nq"]["action"] == bm.KEEP
+    assert entries["2:nq"]["summary"] == "KEEP: You chose to keep this item."
+    assert entries["3:nq"]["action"] == bm.ASK
+    assert entries["3:nq"]["summary"] == (
+        "ASK: armoire not read: use the armoire at an inn once, then press Refresh advice"
+    )
+    assert entries["4:nq"]["action"] == bm.KEEP
+    assert entries["4:nq"]["summary"] == "KEEP: You chose to keep this item; convert to materia (100% spiritbond)"
+    assert entries["5:nq"]["summary"] == (
+        "2 copies differ. KEEP 1 (Equipped): wearing it | "
+        "ASK 1 (Bags): nobody buys it: choose in Inventory Advisor "
+        "(Yes recommends the glamour dresser, No recommends discarding, or Keep)"
+    )
+    for entry in entries.values():
+        summary = entry["summary"]
+        assert "bagmess" not in summary
+        assert "glamour yes" not in summary
+        assert "glamour no" not in summary
+        assert "`keep`" not in summary
+
+    report = bm.format_report(verdict_list, [], data, [], [], show_keep=True, legend=False)
+    assert bm.ASK_GLAMOUR_WHY in report
+    assert bm.ARMOIRE_NOT_READ in report
+    explain = bm.format_explain(verdict_list, data, {1, 2, 3})
+    assert bm.ASK_GLAMOUR_WHY in explain
+    assert bm.KEPT_WHY in explain
+    assert bm.ARMOIRE_NOT_READ in explain
+
+
+def test_verdicts_export_writes_plain_words_for_ask_kept_and_unread_armoire_gear(sheets, tmp_path, monkeypatch):
+    """verdicts.json carries plain words end-to-end for ASK, kept gear, and unread armoire gear."""
+    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda *a, **k: sheets)
+    from advisor import test_advisor as ta
+    ta.write_mini_sheets(tmp_path / "cache" / "csv")
+    monkeypatch.setattr(adv, "fetch_sheet_text", lambda name: (_ for _ in ()).throw(RuntimeError(f"offline: {name}")))
+
+    # The game has one Item sheet: cleanup's copy knows the kept helm is gear too.
+    cleanup_items = tmp_path / "cache" / "csv" / "Item.csv"
+    with open(cleanup_items, encoding="utf-8", newline="") as f:
+        columns = next(csv.reader(f))
+    with open(cleanup_items, "a", encoding="utf-8", newline="") as f:
+        csv.DictWriter(f, columns, restval=0).writerow({"#": 100, "Name": "Old Helm", "EquipSlotCategory": 3})
+
+    # Add an untradable, zero-price glamour piece (103) to trigger ASK nobody-buys-it.
+    with open(sheets / "Item.csv", "a", encoding="utf-8", newline="") as f:
+        csv.writer(f).writerow(
+            [103, "Ceremonial Helm", 10, 10, 59, 3, 1, True, False, False, 0, 0, 10, True, 0, 0, 0, 0, 0, 0]
+        )
+
+    keep_path = tmp_path / "keep.json"
+    adv.save_keep(keep_path, {100})
+    state = json.loads(ta.FIXTURE.read_text(encoding="utf-8"))
+    state["jobLevels"] = {"GLA": 50, "PLD": 50, "ARM": 35}
+    state["armoire"] = None
+    state["inventory"] += [
+        {"container": "ArmoryHead", "slot": 0, "itemId": 101, "quantity": 1},
+        {"container": "Inventory3", "slot": 0, "itemId": 100, "quantity": 1},
+        {"container": "Inventory3", "slot": 1, "itemId": 102, "quantity": 1},
+        {"container": "Inventory3", "slot": 2, "itemId": 103, "quantity": 1},
+    ]
+    sp = tmp_path / "state.json"
+    sp.write_text(json.dumps(state), encoding="utf-8")
+    out = tmp_path / "verdicts.json"
+    rc = adv.run([
+        "verdicts", "--state", str(sp), "--cache-dir", str(tmp_path / "cache"), "--no-market",
+        "--no-positions", "--no-shops", "--keep-file", str(keep_path),
+        "--answers", str(tmp_path / "g.json"), "--out", str(out),
+    ])
+    assert rc == 0
+    verdicts = json.loads(out.read_text(encoding="utf-8"))["verdicts"]
+    assert verdicts["100:nq"]["summary"] == "KEEP: You chose to keep this item."
+    assert verdicts["100:nq"]["askLook"] is False
+    assert verdicts["102:nq"]["summary"] == (
+        "ASK: armoire not read: use the armoire at an inn once, then press Refresh advice"
+    )
+    assert verdicts["102:nq"]["askLook"] is False
+    assert verdicts["103:nq"]["summary"] == (
+        "ASK: nobody buys it: choose in Inventory Advisor "
+        "(Yes recommends the glamour dresser, No recommends discarding, or Keep)"
+    )
+    assert verdicts["103:nq"]["askLook"] is True
+
+
+def test_hover_entries_mark_ask_look_for_every_look_question_and_outfit():
+    """Every entry asking the look question (including multi-copy KEEP+ASK) or OUTFIT sets askLook=True;
+    unread armoire, NOT CHECKED disposals, and ordinary actions set askLook=False."""
+    none = frozenset()
+    data = make_data(
+        gear(1, "Keepsake Axe", 10, 10, TANKS, slot="MainHand", stats=none, untradable=True),
+        gear(2, "Worn Tunic", 10, 10, TANKS, slot="Body", stats=none, untradable=True),
+        gear(3, "Outfit Helm", 10, 10, TANKS, slot="Head", stats=none, untradable=True),
+        gear(4, "Outfit Coat", 10, 10, TANKS, slot="Body", stats=none, untradable=True),
+        gear(5, "Artifact Helm", 50, 50, TANKS, rarity=2, price_low=5),
+        gear(6, "Dungeon Helm", 50, 50, TANKS, slot="Head", rarity=2, price_low=5),
+        gear(7, "Melded Helm", 10, 10, TANKS, slot="Head", stats=none, untradable=True),
+        gear(8, "Wanted Mask", 10, 10, TANKS, slot="Head", stats=none, untradable=True),
+        gear(9, "Best Helm", 90, 50, TANKS),
+        gear(10, "Best Axe", 90, 50, TANKS, slot="MainHand"),
+        armoire={5},
+    )
+    data.outfits = {900: [3, 4]}
+    data.outfit_names = {900: "Fixture Attire"}
+    ps = [
+        piece(0, 1, "ArmoryMainHand"),
+        piece(1, 2, "EquippedItems"),
+        piece(2, 2, "Inventory2"),
+        piece(3, 3, "Inventory1"),
+        piece(4, 4, "EquippedItems"),
+        piece(5, 4, "Inventory1"),
+        piece(6, 5, "ArmoryHead"),
+        piece(7, 6, "Inventory1"),
+        piece(8, 7, "Inventory1", materia=2),
+        piece(9, 8, "Inventory1"),
+        piece(10, 9, "ArmoryHead"),
+        piece(11, 10, "ArmoryMainHand"),
+    ]
+    gearsets = [{"id": 0, "name": "Tank", "classJob": "PLD", "items": [{"slot": "Head", "itemId": 7, "hq": False}]}]
+    v, _ = run(ps, data, {"PLD": 55}, gearsets=gearsets, answers={"yes": {8}, "no": {7}}, armoire_read=False)
+    verdict_list = list(v.values())
+    bm.apply_sell(verdict_list, data, None)
+
+    entries = bm.hover_entries(verdict_list, data, None)
+    assert entries["1:nq"]["action"] == bm.ASK and entries["1:nq"]["askLook"] is True
+    assert entries["2:nq"]["action"] == bm.KEEP and entries["2:nq"]["askLook"] is True
+    assert "choose in Inventory Advisor" in entries["2:nq"]["summary"]
+    assert entries["3:nq"]["action"] == bm.OUTFIT and entries["3:nq"]["askLook"] is True
+    assert entries["4:nq"]["action"] == bm.KEEP and entries["4:nq"]["askLook"] is True
+    assert "OUTFIT 1 (Bags):" in entries["4:nq"]["summary"]
+    assert entries["5:nq"]["action"] == bm.ASK and entries["5:nq"]["askLook"] is False
+    assert entries["6:nq"]["action"] == bm.EXPERT and entries["6:nq"]["askLook"] is False
+    assert entries["7:nq"]["action"] == "DISCARD" and entries["7:nq"]["askLook"] is False
+    assert entries["8:nq"]["action"] == bm.DRESSER and entries["8:nq"]["askLook"] is False
+    assert bm.why_text(v[8]) == "nobody buys it; retrieve 2 materia first; in gearset Tank (update it first)"
+    assert bm.hover_why_text(v[8]) == bm.why_text(v[8])
+
+    unchecked_entries = bm.hover_entries(verdict_list, data, None, unchecked=["gear sets"])
+    assert unchecked_entries["6:nq"]["action"] == bm.ASK
+    assert unchecked_entries["6:nq"]["summary"].startswith("NOT CHECKED (gear sets), do not get rid of it yet.")
+    assert unchecked_entries["6:nq"]["askLook"] is False
+
+    v_refused, _ = run(ps, data, {"PLD": 55}, gearsets=gearsets, answers={"yes": {8}, "no": {3, 7}}, armoire_read=False)
+    refused_list = list(v_refused.values())
+    bm.apply_sell(refused_list, data, None)
+    refused_entries = bm.hover_entries(refused_list, data, None)
+    assert refused_entries["3:nq"]["action"] == "DISCARD"
+    assert refused_entries["3:nq"]["askLook"] is False
+
+
+def test_verdicts_export_outfit_refusal_and_multicopy_keep_ask(sheets, tmp_path, monkeypatch):
+    """End-to-end verdicts export marks multi-copy KEEP+ASK and OUTFIT with askLook,
+    omits askLook on materials, and glamour no/forget toggles an outfit piece out and back."""
+    monkeypatch.setattr(bm, "ensure_gear_sheets", lambda *a, **k: sheets)
+    from advisor import test_advisor as ta
+    ta.write_mini_sheets(tmp_path / "cache" / "csv")
+    monkeypatch.setattr(adv, "fetch_sheet_text", lambda name: (_ for _ in ()).throw(RuntimeError(f"offline: {name}")))
+
+    with open(sheets / "Item.csv", "a", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow([103, "Ceremonial Helm", 10, 10, 59, 3, 1, True, False, False, 0, 0, 10, True, 0, 0, 0, 0, 0, 0])
+        w.writerow([104, "Outfit Helm", 10, 10, 59, 3, 1, True, False, False, 0, 0, 10, True, 0, 0, 0, 0, 0, 0])
+        w.writerow([901, "Fixture Outfit", 1, 1, 0, 0, 1, True, False, False, 0, 0, 0, False, 0, 0, 0, 0, 0, 0])
+    with open(sheets / "MirageStoreSetItem.csv", "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["#", "MainHand", "OffHand", "Head", "Body", "Hands", "Legs", "Feet"])
+        w.writerow([901, 0, 0, 104, 0, 0, 0, 0])
+
+    answers_path = tmp_path / "g.json"
+    state = json.loads(ta.FIXTURE.read_text(encoding="utf-8"))
+    state["jobLevels"] = {"GLA": 50, "PLD": 50, "ARM": 35}
+    state["armoire"] = {"seenAt": "2026-09-27T17:00:00Z", "complete": True, "items": []}
+    state["inventory"] += [
+        {"container": "ArmoryHead", "slot": 0, "itemId": 101, "quantity": 1},
+        {"container": "EquippedItems", "slot": 0, "itemId": 103, "quantity": 1},
+        {"container": "Inventory3", "slot": 0, "itemId": 103, "quantity": 1},
+        {"container": "Inventory3", "slot": 1, "itemId": 104, "quantity": 1},
+    ]
+    sp = tmp_path / "state.json"
+    sp.write_text(json.dumps(state), encoding="utf-8")
+    out = tmp_path / "verdicts.json"
+
+    def export_verdicts():
+        rc = adv.run([
+            "verdicts", "--state", str(sp), "--cache-dir", str(tmp_path / "cache"), "--no-market",
+            "--no-positions", "--no-shops", "--keep-file", str(tmp_path / "none.json"),
+            "--answers", str(answers_path), "--out", str(out),
+        ])
+        assert rc == 0
+        return json.loads(out.read_text(encoding="utf-8"))["verdicts"]
+
+    verdicts = export_verdicts()
+    assert "askLook" not in verdicts["5540:nq"]
+    assert verdicts["103:nq"]["action"] == "KEEP"
+    assert verdicts["103:nq"]["askLook"] is True
+    assert "choose in Inventory Advisor" in verdicts["103:nq"]["summary"]
+    assert verdicts["104:nq"]["action"] == "OUTFIT"
+    assert verdicts["104:nq"]["askLook"] is True
+
+    assert adv.run(["bagmess", "glamour", "no", "104", "--answers", str(answers_path)]) == 0
+    refused = export_verdicts()
+    assert refused["104:nq"]["action"] == "DISCARD"
+    assert refused["104:nq"]["askLook"] is False
+
+    assert adv.run(["bagmess", "glamour", "forget", "104", "--answers", str(answers_path)]) == 0
+    restored = export_verdicts()
+    assert restored["104:nq"]["action"] == "OUTFIT"
+    assert restored["104:nq"]["askLook"] is True

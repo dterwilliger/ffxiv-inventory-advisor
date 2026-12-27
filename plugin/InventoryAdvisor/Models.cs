@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace InventoryAdvisor;
@@ -5,6 +6,48 @@ namespace InventoryAdvisor;
 /// <summary>Root object written to state.json. Property names are serialized in camelCase.</summary>
 public sealed class StateFile
 {
+    // Kinds and amounts are copied as written: the advisor checks their shape.
+    private sealed record KeepAnswers(List<uint> Keep, JsonElement? Kinds, JsonElement? Amounts);
+
+    internal void ReadAnswers(
+        JsonSerializerOptions options,
+        Action<Exception, string> warn,
+        string? appDataOverride = null,
+        string? homeOverride = null)
+    {
+        var keep = Read<KeepAnswers>("keep.json");
+        this.Keep = keep?.Keep ?? [];
+        this.KeepKinds = keep?.Kinds;
+        this.KeepAmounts = keep?.Amounts;
+        var glamour = Read<LookAnswers>("glamour.json");
+        this.Glamour = new LookAnswers(glamour?.Yes ?? [], glamour?.No ?? []);
+
+        T? Read<T>(string name) where T : class
+        {
+            // Match advisor.layout.user_file independently for each file, including pre-migration installs.
+            var home = homeOverride ?? Environment.GetEnvironmentVariable("USERPROFILE") ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            var appData = appDataOverride ?? Environment.GetEnvironmentVariable("APPDATA") ?? Path.Combine(home, "AppData", "Roaming");
+            var current = Path.Combine(appData, "ffxiv-advisor", name);
+            var legacy = Path.Combine(home, ".config", "ffxiv-advisor", name);
+            var path = File.Exists(current) ? current : legacy;
+            try
+            {
+                return File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path), options) : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                warn(ex, name);
+                return null;
+            }
+        }
+    }
+
+    public List<uint> Keep { get; set; } = new();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? KeepKinds { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? KeepAmounts { get; set; }
+    public LookAnswers Glamour { get; set; } = new();
     public int Version { get; set; } = 1;
     public string WrittenAt { get; set; } = string.Empty;
     public string? GameVersion { get; set; }
@@ -226,12 +269,22 @@ public sealed class PluginConfig
     /// On by default; shows nothing when verdicts.json is missing or the item has no verdict.
     /// </summary>
     public bool ShowHoverVerdicts { get; set; } = true;
+
+    /// <summary>
+    /// Whether pressing Refresh advice looks up market prices on Universalis.
+    /// On by default; when off, the packed advisor runs with --no-market.
+    /// </summary>
+    public bool LookUpMarketPrices { get; set; } = true;
+
+    /// <summary>True once the status window has opened automatically on first install.</summary>
+    public bool WelcomeWindowShown { get; set; }
 }
 
 /// <summary>Root object read from verdicts.json written by the advisor (#16).</summary>
 public sealed class VerdictsFile
 {
     public int Version { get; set; } = 1;
+    public string? AdvisorVersion { get; set; }
     public string WrittenAt { get; set; } = string.Empty;
     /// <summary>Null when the file has no verdicts map, which is not an advice file.</summary>
     public Dictionary<string, VerdictEntry>? Verdicts { get; set; }
@@ -241,10 +294,19 @@ public sealed class VerdictsFile
 
 public sealed class VerdictEntry
 {
+    public int Quantity { get; set; }
+    public List<string> Where { get; set; } = new();
     public uint ItemId { get; set; }
     public bool Hq { get; set; }
     public string Name { get; set; } = string.Empty;
     public string Action { get; set; } = string.Empty;
     public string Summary { get; set; } = string.Empty;
     public ulong? MarketMin { get; set; }
+    /// <summary>Null in files from older advisors, which fall back to Action.</summary>
+    public bool? AskLook { get; set; }
+}
+
+public sealed record LookAnswers(List<uint> Yes, List<uint> No)
+{
+    public LookAnswers() : this([], []) { }
 }

@@ -59,13 +59,13 @@ internal sealed class VerdictOverlay
     private readonly IPluginLog log;
 
     private DateTime lastPollUtc = DateTime.MinValue;
-    private DateTime lastWriteUtc = DateTime.MinValue;
-    private long lastLength = -1;
+    private readonly VerdictReader reader = new();
     private FileState fileState = FileState.Unknown;
 
     private Dictionary<string, VerdictEntry> verdicts = new();
     private DateTime? writtenAtUtc;
     private string? characterContentId;
+    private string? advisorVersion;
 
     private ulong lastHoveredItem;
     private Vector2 lastMousePos;
@@ -87,9 +87,13 @@ internal sealed class VerdictOverlay
         _ => AdviceState.Missing,
     };
 
+    public IReadOnlyList<IGrouping<string, VerdictEntry>> Groups { get; private set; } = [];
+
     public int Count => this.verdicts.Count;
 
     public DateTime? WrittenAtUtc => this.writtenAtUtc;
+
+    public string? AdvisorVersion => this.advisorVersion;
 
     /// <summary>Item id and HQ alone match another character's gear too, so a named mismatch is never shown.</summary>
     public bool IsForAnotherCharacter(ulong contentId) =>
@@ -104,10 +108,11 @@ internal sealed class VerdictOverlay
 
         if (!File.Exists(this.verdictsPath))
         {
+            this.Groups = [];
             this.verdicts = new();
             this.writtenAtUtc = null;
-            this.lastWriteUtc = DateTime.MinValue;
-            this.lastLength = -1;
+            this.advisorVersion = null;
+            this.reader.Reset();
             if (this.fileState != FileState.Missing)
             {
                 this.fileState = FileState.Missing;
@@ -116,36 +121,21 @@ internal sealed class VerdictOverlay
             return;
         }
 
-        FileInfo info;
         try
         {
-            info = new FileInfo(this.verdictsPath);
-        }
-        catch (Exception ex)
-        {
-            if (this.fileState != FileState.Broken)
-            {
-                this.fileState = FileState.Broken;
-                this.log.Warning(ex, "Could not stat {Path}; hover verdicts hidden until file changes", this.verdictsPath);
-            }
-            return;
-        }
-
-        if (info.LastWriteTimeUtc == this.lastWriteUtc && info.Length == this.lastLength)
-            return;
-
-        this.lastWriteUtc = info.LastWriteTimeUtc;
-        this.lastLength = info.Length;
-
-        try
-        {
-            var json = File.ReadAllText(this.verdictsPath);
+            var json = this.reader.ReadChanged(this.verdictsPath);
+            if (json == null)
+                return;
             var parsed = JsonSerializer.Deserialize<VerdictsFile>(json, this.jsonOptions);
-            if (parsed?.Verdicts == null || parsed.Verdicts.Values.Any(v => v == null))
-                throw new InvalidDataException("verdicts object missing or holding a null entry");
+            if (parsed?.Verdicts == null || parsed.Verdicts.Values.Any(v =>
+                    v == null || v.Name == null || v.Action == null || v.Summary == null))
+                throw new InvalidDataException("verdicts object missing or holding a null field");
 
             this.verdicts = parsed.Verdicts;
+            this.Groups = this.verdicts.Values.OrderBy(v => v.Name).GroupBy(v => v.Action)
+                .OrderBy(g => g.Key).ToArray();
             this.characterContentId = parsed.CharacterContentId;
+            this.advisorVersion = parsed.AdvisorVersion;
             this.writtenAtUtc = DateTimeOffset.TryParse(
                 parsed.WrittenAt,
                 CultureInfo.InvariantCulture,
@@ -158,10 +148,15 @@ internal sealed class VerdictOverlay
         }
         catch (Exception ex)
         {
+            this.Groups = [];
             this.verdicts = new();
             this.writtenAtUtc = null;
+            this.advisorVersion = null;
+            if (ex is IOException or UnauthorizedAccessException)
+                this.reader.Reset();
+            if (this.fileState != FileState.Broken)
+                this.log.Warning(ex, "Could not load {Path}; advice hidden until readable", this.verdictsPath);
             this.fileState = FileState.Broken;
-            this.log.Warning(ex, "Could not parse {Path}; hover verdicts hidden until file changes", this.verdictsPath);
         }
     }
 
@@ -349,20 +344,6 @@ internal sealed class VerdictOverlay
         return rect;
     }
 
-    internal static string? FormatAge(DateTime? writtenAtUtc, DateTime nowUtc)
-    {
-        if (writtenAtUtc is null)
-            return null;
-        var elapsed = nowUtc - writtenAtUtc.Value;
-        if (elapsed.TotalMinutes < 1)
-            return "just now";
-        var minutes = (int)elapsed.TotalMinutes;
-        if (minutes < 60)
-            return $"{minutes}m ago";
-        var hours = minutes / 60;
-        if (hours < 24)
-            return $"{hours}h ago";
-        var days = hours / 24;
-        return $"{days}d ago";
-    }
+    internal static string? FormatAge(DateTime? writtenAtUtc, DateTime nowUtc) =>
+        RetainerStatusText.FormatAge(writtenAtUtc, nowUtc);
 }

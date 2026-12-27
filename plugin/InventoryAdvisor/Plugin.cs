@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Numerics;
 using System.Text.Json;
@@ -83,12 +84,19 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly IPluginLog log;
 
     private readonly string configDirectory;
+    private readonly string pluginDirectory;
+    private readonly string pluginVersion;
     private readonly string statePath;
     private readonly string retainersPath;
     private readonly string storedPath;
     private readonly string configPath;
+    private readonly string verdictsPath;
     private readonly VerdictOverlay verdictOverlay;
+    private readonly AdvisorRefreshRunner refreshRunner;
     private readonly CommandTrigger commandTrigger;
+    private readonly ConcurrentQueue<(bool IsError, string Message)> pendingChatMessages = new();
+    private volatile bool answersChanged;
+    private (bool LookUpMarketPrices, bool AnnounceInChat, ItemAnswer? Answer)? pendingRefresh;
     private PluginConfig config = new();
     private readonly WindowSystem windows = new("InventoryAdvisor");
     private readonly StatusWindow statusWindow;
@@ -96,7 +104,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>The last state.json written, for the status window. Replaced whole, as the write is off-thread.</summary>
     private volatile SavedSnapshot? lastSaved;
 
-    private sealed record SavedSnapshot(DateTime AtUtc, int Items, ulong ContentId);
+    private sealed record SavedSnapshot(
+        DateTime AtUtc,
+        int Items,
+        ulong ContentId,
+        HashSet<uint> Kept,
+        HashSet<uint> GlamourYes,
+        HashSet<uint> GlamourNo);
 
     /// <summary>Every retainer whose inventory has been seen loaded, keyed by retainer id. Persisted to retainers.json.</summary>
     private readonly Dictionary<string, RetainerRecord> retainers = new();
@@ -157,13 +171,32 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         this.configDirectory = pluginInterface.GetPluginConfigDirectory();
         Directory.CreateDirectory(this.configDirectory);
+        this.pluginDirectory = Path.GetDirectoryName(pluginInterface.AssemblyLocation.FullName) ?? AppContext.BaseDirectory;
+        this.pluginVersion = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? string.Empty;
         this.statePath = Path.Combine(this.configDirectory, StateFileName);
         this.retainersPath = Path.Combine(this.configDirectory, RetainersFileName);
         this.storedPath = Path.Combine(this.configDirectory, StoredFileName);
         this.configPath = Path.Combine(this.configDirectory, ConfigFileName);
-        this.verdictOverlay = new VerdictOverlay(Path.Combine(this.configDirectory, VerdictsFileName), ConfigJsonOptions, this.log);
+        this.verdictsPath = Path.Combine(this.configDirectory, VerdictsFileName);
+        this.verdictOverlay = new VerdictOverlay(this.verdictsPath, ConfigJsonOptions, this.log);
+        this.refreshRunner = new AdvisorRefreshRunner(
+            this.pluginDirectory,
+            logInfo: msg => this.log.Information("{Message}", msg),
+            logWarning: msg => this.log.Warning("{Message}", msg),
+            logError: (ex, msg) => this.log.Error(ex, "{Message}", msg));
         this.commandTrigger = new CommandTrigger(Path.Combine(this.configDirectory, "command.txt"), this.TextCommandNames, RunTextCommand);
 
+        try
+        {
+            var wrapperPath = AdvisorWrapper.WriteWrapper(this.configDirectory, this.pluginDirectory);
+            this.log.Information("Wrote advisor CLI wrapper at {Path}", wrapperPath);
+        }
+        catch (Exception ex)
+        {
+            this.log.Warning(ex, "Could not write advisor.cmd in {Directory}", this.configDirectory);
+        }
+
+        var isFirstInstall = !File.Exists(this.configPath) && !File.Exists(this.statePath);
         this.LoadConfig();
         this.LoadRetainers();
         this.LoadStored();
@@ -171,6 +204,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         this.commandManager.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
             HelpMessage = "Write state.json now and print what was written. "
+                        + "\"/invadvisor open\" and \"/invadvisor close\" open or close the status window. "
+                        + "\"/invadvisor refresh\" saves state.json and refreshes hover advice with the packed advisor. "
                         + "\"/invadvisor help\" lists the commands without writing. "
                         + "\"/invadvisor recommend\" asks the game's Recommended Gear for every class and job again. "
                         + "\"/invadvisor triggers on|off\" turns the automation trigger files on or off (off by default). "
@@ -183,8 +218,19 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ShowInHelp = false,
         });
 
-        this.statusWindow = new StatusWindow(this.ReadStatus, this.SetHoverVerdicts);
+        this.statusWindow = new StatusWindow(
+            this.ReadStatus,
+            this.SetHoverVerdicts,
+            this.SetLookUpMarketPrices,
+            () => this.RequestRefresh(announceInChat: false), this.Answer);
         this.windows.AddWindow(this.statusWindow);
+
+        if (isFirstInstall && !this.config.WelcomeWindowShown)
+        {
+            this.config.WelcomeWindowShown = true;
+            this.SaveConfig();
+            this.statusWindow.IsOpen = true;
+        }
 
         this.framework.Update += this.OnFrameworkUpdate;
         this.pluginInterface.UiBuilder.Draw += this.OnDraw;
@@ -199,6 +245,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     public void Dispose()
     {
+        this.refreshRunner.Dispose();
         this.pluginInterface.UiBuilder.OpenConfigUi -= this.OpenStatusWindow;
         this.pluginInterface.UiBuilder.OpenMainUi -= this.OpenStatusWindow;
         this.pluginInterface.UiBuilder.Draw -= this.windows.Draw;
@@ -210,6 +257,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     private void OpenStatusWindow() => this.statusWindow.IsOpen = true;
+
+    private void CloseStatusWindow() => this.statusWindow.IsOpen = false;
 
     private PluginStatus ReadStatus()
     {
@@ -229,11 +278,19 @@ public sealed unsafe class Plugin : IDalamudPlugin
             saved?.Items ?? 0,
             this.verdictOverlay.State,
             this.verdictOverlay.Count,
+            this.verdictOverlay.Groups,
+            saved?.Kept,
+            saved?.GlamourYes,
+            saved?.GlamourNo,
             this.verdictOverlay.WrittenAtUtc,
+            this.verdictOverlay.AdvisorVersion,
+            this.pluginVersion,
             this.verdictOverlay.IsForAnotherCharacter(contentId),
+            this.refreshRunner.Snapshot,
+            this.config.LookUpMarketPrices,
             this.saddlebagRead.Observe(windowOpen: false, hasItems: false),
             roster,
-            this.retainers.Values.Select(r => r.Name).ToList(),
+            this.retainers.Values.Select(r => new SavedRetainerInfo(r.Name, ParseUtc(r.SeenAt))).ToList(),
             SeenAt(storage?.Armoire is { Complete: true } armoire ? armoire : null),
             SeenAt(storage?.GlamourDresser),
             this.config.ShowHoverVerdicts,
@@ -252,6 +309,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 return null;
 
             var count = manager->GetRetainerCount();
+            var read = new List<SavedRetainerInfo>();
             var toOpen = new List<string>();
             var unlisted = false;
             for (uint i = 0; i < count; i++)
@@ -259,11 +317,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 var retainer = manager->GetRetainerBySortedIndex(i);
                 if (retainer == null || retainer->RetainerId == 0)
                     unlisted = true;
-                else if (!this.retainers.ContainsKey(retainer->RetainerId.ToString()))
+                else if (this.retainers.TryGetValue(retainer->RetainerId.ToString(), out var saved))
+                    read.Add(new SavedRetainerInfo(retainer->NameString, ParseUtc(saved.SeenAt)));
+                else
                     toOpen.Add(retainer->NameString);
             }
 
-            return new RetainerRoster(count, toOpen, unlisted);
+            return new RetainerRoster(count, read, toOpen, unlisted);
         }
         catch (Exception ex)
         {
@@ -278,22 +338,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
     }
 
-    private static DateTime? SeenAt(StoredRecord? record) =>
-        DateTimeOffset.TryParse(record?.SeenAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var seen)
+    private static DateTime? SeenAt(StoredRecord? record) => ParseUtc(record?.SeenAt);
+
+    private static DateTime? ParseUtc(string? value) =>
+        DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var seen)
             ? seen.UtcDateTime
             : null;
 
     private void PrintHelp()
     {
-        foreach (var line in new[]
-        {
-            "/invadvisor: save your items to state.json now.",
-            "/invadvisor help: this list.",
-            "/invadvisor recommend: ask the game's Recommended Gear for every job again.",
-            "/invadvisor verdicts on|off: advice when you hover an item.",
-            "/invadvisor triggers on|off: trigger files for scripts, off by default.",
-            "Status window: /xlplugins, Inventory Advisor, Open.",
-        })
+        foreach (var line in PluginCommand.HelpLines)
         {
             this.chatGui.Print(line, ChatTag);
         }
@@ -404,17 +458,58 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void OnFrameworkUpdate(IFramework fw)
     {
+        while (this.pendingChatMessages.TryDequeue(out var chat))
+        {
+            if (chat.IsError)
+                this.chatGui.PrintError(chat.Message, ChatTag);
+            else
+                this.chatGui.Print(chat.Message, ChatTag);
+        }
+
         var now = DateTime.UtcNow;
         var triggersOn = this.config.EnableAutomationTriggers;
         if (triggersOn)
             this.PollLoginTrigger(now);
         else
             this.NoteIgnoredTriggers(now);
+        if (this.answersChanged)
+        {
+            // Write state.json again now, so it and the window's buttons show the answer just saved.
+            this.answersChanged = false;
+            this.lastWriteUtc = DateTime.MinValue;
+        }
         // Only on logout: LocalPlayer is also null during a zone change, which does not unread the saddlebag.
         if (!this.clientState.IsLoggedIn)
+        {
             this.saddlebagRead.Reset();
+            this.retainerSession.Reset();
+            this.pendingRetainerCloseFlushDeadlineUtc = null;
+            this.retainerMerger.ForgetConfirmed();
+            this.transientOpens.ClearRetainer();
+            if (this.pendingRefresh is { } dropped)
+            {
+                this.pendingRefresh = null;
+                this.refreshRunner.CompleteWithFailure(
+                    RefreshFailureKind.NoData,
+                    dropped.Answer == null
+                        ? "Logged out before advice could refresh."
+                        : "Logged out before your answer could be saved.",
+                    dropped.AnnounceInChat ? r => this.pendingChatMessages.Enqueue((true, r.Message)) : null);
+            }
+        }
         if (!this.clientState.IsLoggedIn || this.objectTable.LocalPlayer == null)
             return;
+
+        this.ObserveRetainerSession(now);
+        if (this.TryFlushDismissedRetainer(now))
+            return;
+
+        if (this.pendingRefresh is { } queued && Volatile.Read(ref this.writeInProgress) == 0)
+        {
+            this.pendingRefresh = null;
+            this.lastWriteUtc = now;
+            this.WriteStateAndRefresh(queued.LookUpMarketPrices, queued.AnnounceInChat, queued.Answer);
+        }
 
         if (this.config.ShowHoverVerdicts)
             this.verdictOverlay.Poll(now);
@@ -439,7 +534,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             {
                 this.lastWriteUtc = now;
                 this.retainerStale = false;
-                this.ForgetConfirmedRetainer();
+                this.retainerMerger.ForgetConfirmed();
                 this.WriteState(announce: false);
                 if (this.retainerStale)
                 {
@@ -463,28 +558,94 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private DateTime lastRetainerPollUtc = DateTime.MinValue;
     private readonly TransientOpens transientOpens = new();
     private readonly SaddlebagRead saddlebagRead = new();
+    private readonly RetainerBellSession retainerSession = new();
+    private readonly RetainerSnapshotMerger retainerMerger = new();
+    private DateTime? pendingRetainerCloseFlushDeadlineUtc;
 
     /// <summary>Set when the open retainer's containers still held another retainer's items.</summary>
     private bool retainerStale;
 
-    /// <summary>
-    /// The retainer saved since her window opened, with her items and the player's at that save. While
-    /// she stays open, a read is saved when what changed on her changed the opposite way on the player, because the
-    /// game's item count for her stays at the value from when her window opened.
-    /// </summary>
-    private string? confirmedRetainerId;
     /// <summary>Set when a RetainerMarket asking price could not be read during the current retainer read (#14).</summary>
     private bool marketPriceFailed;
-    private Dictionary<string, long>? confirmedRetainerTotals;
-    private Dictionary<string, long>? confirmedPlayerTotals;
-    private int confirmedPageItems;
 
-    private void ForgetConfirmedRetainer()
+    private void ObserveRetainerSession(DateTime now)
     {
-        this.confirmedRetainerId = null;
-        this.confirmedRetainerTotals = null;
-        this.confirmedPlayerTotals = null;
-        this.confirmedPageItems = 0;
+        var bell = this.condition[ConditionFlag.OccupiedSummoningBell];
+        var listVisible = bell && this.VisibleAddon("RetainerList") != null;
+        var transition = this.retainerSession.Observe(bell, listVisible, now);
+        if (transition.ClosedRetainer)
+        {
+            this.transientOpens.ClearRetainer();
+            if (this.retainerMerger.ConfirmedRetainerId != null)
+                this.pendingRetainerCloseFlushDeadlineUtc = now.AddSeconds(3);
+        }
+        else if (transition.StartingNewSummon)
+        {
+            this.pendingRetainerCloseFlushDeadlineUtc = null;
+            this.retainerMerger.ForgetConfirmed();
+        }
+    }
+
+    /// <summary>
+    /// Captures items moved in the last seconds before a retainer is dismissed, before the
+    /// 30 s timer fires, without re-stamping seenAt when nothing changed.
+    /// </summary>
+    private unsafe bool TryFlushDismissedRetainer(DateTime now)
+    {
+        if (this.pendingRetainerCloseFlushDeadlineUtc is not { } deadline)
+            return false;
+
+        if (now > deadline || this.retainerSession.IsRetainerOpen || this.retainerMerger.ConfirmedRetainerId == null)
+        {
+            this.pendingRetainerCloseFlushDeadlineUtc = null;
+            if (!this.retainerSession.IsRetainerOpen)
+                this.retainerMerger.ForgetConfirmed();
+            return false;
+        }
+
+        if (Volatile.Read(ref this.writeInProgress) != 0)
+            return false;
+
+        try
+        {
+            var manager = RetainerManager.Instance();
+            if (manager == null || !manager->IsReady)
+                return false;
+
+            var retainer = manager->GetActiveRetainer();
+            var confirmedId = this.retainerMerger.ConfirmedRetainerId;
+            if (retainer == null || retainer->RetainerId.ToString() != confirmedId || !RetainerInventoryLoaded())
+            {
+                this.pendingRetainerCloseFlushDeadlineUtc = null;
+                this.retainerMerger.ForgetConfirmed();
+                return false;
+            }
+
+            var liveItems = new List<ItemEntry>();
+            this.marketPriceFailed = false;
+            foreach (var container in RetainerContainers)
+                this.AppendContainer(liveItems, container);
+
+            this.pendingRetainerCloseFlushDeadlineUtc = null;
+            if (this.retainers.TryGetValue(confirmedId, out var saved)
+                && string.Equals(saved.Name, retainer->NameString, StringComparison.Ordinal)
+                && RetainerSnapshotMerger.SameSnapshot(saved.Items, liveItems))
+            {
+                this.retainerMerger.ForgetConfirmed();
+                return false;
+            }
+
+            this.lastWriteUtc = now;
+            this.WriteState(announce: false, allowClosingRetainerFlush: true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            this.log.Warning(ex, "Could not flush dismissed retainer changes");
+            this.pendingRetainerCloseFlushDeadlineUtc = null;
+            this.retainerMerger.ForgetConfirmed();
+            return false;
+        }
     }
 
     /// <summary>Identifies the retainer or saddlebag currently open, or null when neither is.</summary>
@@ -492,10 +653,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         try
         {
-            var manager = RetainerManager.Instance();
-            var retainer = manager != null && manager->IsReady ? manager->GetActiveRetainer() : null;
-            if (retainer != null && retainer->RetainerId != 0 && RetainerInventoryLoaded())
-                return "retainer:" + retainer->RetainerId;
+            if (this.retainerSession.IsRetainerOpen)
+            {
+                var manager = RetainerManager.Instance();
+                var retainer = manager != null && manager->IsReady ? manager->GetActiveRetainer() : null;
+                if (retainer != null && retainer->RetainerId != 0 && RetainerInventoryLoaded())
+                    return "retainer:" + retainer->RetainerId;
+            }
 
             var inventoryManager = InventoryManager.Instance();
             // The saddlebag's container stays loaded after its window closes (#9), so only its window says it is open.
@@ -906,65 +1070,165 @@ public sealed unsafe class Plugin : IDalamudPlugin
             : "Hover verdicts are off.", ChatTag);
     }
 
-    private void OnCommand(string command, string arguments)
+    private void SetLookUpMarketPrices(bool on)
     {
-        var trimmed = arguments.Trim();
-        var words = trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length > 0 && words[0].Equals("help", StringComparison.OrdinalIgnoreCase))
+        var before = this.config.LookUpMarketPrices;
+        this.config.LookUpMarketPrices = on;
+        if (!this.SaveConfig())
         {
-            this.PrintHelp();
-            return;
-        }
-        if (words.Length > 0 && words[0].Equals("verdicts", StringComparison.OrdinalIgnoreCase))
-        {
-            var arg = words.Length > 1 ? words[1] : string.Empty;
-            if (words.Length <= 2 && arg.Equals("on", StringComparison.OrdinalIgnoreCase))
-                this.SetHoverVerdicts(true);
-            else if (words.Length <= 2 && arg.Equals("off", StringComparison.OrdinalIgnoreCase))
-                this.SetHoverVerdicts(false);
-            else
-            {
-                var status = this.config.ShowHoverVerdicts ? "on (default)" : "off";
-                this.chatGui.Print($"Hover verdicts are {status}. Use \"/invadvisor verdicts on\" or \"/invadvisor verdicts off\".", ChatTag);
-            }
-            return;
-        }
-        if (words.Length > 0 && words[0].Equals("triggers", StringComparison.OrdinalIgnoreCase))
-        {
-            var arg = words.Length > 1 ? words[1] : string.Empty;
-            if (words.Length <= 2 && arg.Equals("on", StringComparison.OrdinalIgnoreCase))
-            {
-                this.SetTriggers(true);
-            }
-            else if (words.Length <= 2 && arg.Equals("off", StringComparison.OrdinalIgnoreCase))
-            {
-                this.SetTriggers(false);
-            }
-            else
-            {
-                var status = this.config.EnableAutomationTriggers ? "on (opt-in)" : "off (read-only, the default)";
-                this.chatGui.Print($"Automation trigger files are {status}. Use \"/invadvisor triggers on\" or \"/invadvisor triggers off\".", ChatTag);
-            }
+            this.config.LookUpMarketPrices = before;
+            this.chatGui.PrintError("Could not write config.json; market price setting left as it was (see dalamud.log).", ChatTag);
             return;
         }
 
+        this.log.Information("Look up market prices turned {State}", on ? "on" : "off");
+    }
+
+    private void Answer(VerdictEntry entry, AdviceChoice choice)
+    {
+        if (!this.clientState.IsLoggedIn || this.objectTable.LocalPlayer == null ||
+            this.verdictOverlay.IsForAnotherCharacter(this.playerState.ContentId) ||
+            !this.dataManager.GetExcelSheet<Item>().TryGetRow(entry.ItemId, out var item) ||
+            !this.refreshRunner.TryBegin())
+            return;
+
+        var answer = new ItemAnswer(entry.ItemId, item.EquipSlotCategory.RowId != 0, choice);
+        this.StartReservedRefresh(this.config.LookUpMarketPrices, announceInChat: false, answer);
+    }
+
+    private void RequestRefresh(bool announceInChat)
+    {
         if (!this.clientState.IsLoggedIn || this.objectTable.LocalPlayer == null)
+        {
+            if (announceInChat)
+                this.chatGui.PrintError("Not logged in; log in to a character before refreshing advice.", ChatTag);
+            return;
+        }
+
+        var lookUpMarketPrices = this.config.LookUpMarketPrices;
+        if (!this.refreshRunner.TryBegin())
+        {
+            if (announceInChat)
+                this.chatGui.Print("Advice is already refreshing.", ChatTag);
+            return;
+        }
+
+        if (announceInChat)
+        {
+            this.chatGui.Print(
+                lookUpMarketPrices
+                    ? "Saving items and refreshing advice..."
+                    : "Saving items and refreshing advice (market prices off)...",
+                ChatTag);
+        }
+
+        this.StartReservedRefresh(lookUpMarketPrices, announceInChat, answer: null);
+    }
+
+    private void StartReservedRefresh(bool lookUpMarketPrices, bool announceInChat, ItemAnswer? answer)
+    {
+        if (Volatile.Read(ref this.writeInProgress) != 0)
+        {
+            this.pendingRefresh = (lookUpMarketPrices, announceInChat, answer);
+            return;
+        }
+
+        this.lastWriteUtc = DateTime.UtcNow;
+        this.WriteStateAndRefresh(lookUpMarketPrices, announceInChat, answer);
+    }
+
+    private void WriteStateAndRefresh(bool lookUpMarketPrices, bool announceInChat, ItemAnswer? answer)
+    {
+        void OnFinished(RefreshSnapshot result)
+        {
+            if (answer != null)
+                this.answersChanged = true;
+            if (!announceInChat)
+                return;
+            var isError = result.Phase == RefreshPhase.Failed;
+            this.pendingChatMessages.Enqueue((isError, result.Message));
+        }
+
+        this.WriteState(announce: false, onCompleted: saved =>
+        {
+            if (!saved)
+            {
+                this.refreshRunner.CompleteWithFailure(
+                    RefreshFailureKind.NoData,
+                    answer == null
+                        ? "Could not save your items to state.json. See dalamud.log for details."
+                        : "Could not save your items to state.json, so your answer was not saved. See dalamud.log for details.",
+                    OnFinished);
+                return;
+            }
+
+            _ = this.refreshRunner.RunAfterBeginAsync(this.statePath, this.verdictsPath, lookUpMarketPrices, OnFinished, answer);
+        });
+    }
+
+    private void OnCommand(string command, string arguments)
+    {
+        var action = PluginCommand.Parse(arguments);
+        if (!PluginCommand.WorksWhileLoggedOut(action) && (!this.clientState.IsLoggedIn || this.objectTable.LocalPlayer == null))
         {
             this.chatGui.PrintError("Not logged in; nothing written.", ChatTag);
             return;
         }
 
-        if (trimmed.Equals("recommend", StringComparison.OrdinalIgnoreCase))
+        switch (action)
         {
-            var count = this.QueueRecommendations(announce: true);
-            this.chatGui.Print(count > 0
-                ? $"Asking the game's Recommended Gear for {count} classes and jobs; state.json follows when done."
-                : "Recommended Gear is already being collected.", ChatTag);
-            return;
+            case PluginCommandAction.Help:
+                this.PrintHelp();
+                return;
+            case PluginCommandAction.OpenWindow:
+                this.OpenStatusWindow();
+                this.log.Information("Status window opened via {Command}", command);
+                return;
+            case PluginCommandAction.CloseWindow:
+                this.CloseStatusWindow();
+                this.log.Information("Status window closed via {Command}", command);
+                return;
+            case PluginCommandAction.VerdictsOn:
+                this.SetHoverVerdicts(true);
+                return;
+            case PluginCommandAction.VerdictsOff:
+                this.SetHoverVerdicts(false);
+                return;
+            case PluginCommandAction.VerdictsStatus:
+            {
+                var status = this.config.ShowHoverVerdicts ? "on (default)" : "off";
+                this.chatGui.Print($"Hover verdicts are {status}. Use \"/invadvisor verdicts on\" or \"/invadvisor verdicts off\".", ChatTag);
+                return;
+            }
+            case PluginCommandAction.TriggersOn:
+                this.SetTriggers(true);
+                return;
+            case PluginCommandAction.TriggersOff:
+                this.SetTriggers(false);
+                return;
+            case PluginCommandAction.TriggersStatus:
+            {
+                var status = this.config.EnableAutomationTriggers ? "on (opt-in)" : "off (read-only, the default)";
+                this.chatGui.Print($"Automation trigger files are {status}. Use \"/invadvisor triggers on\" or \"/invadvisor triggers off\".", ChatTag);
+                return;
+            }
+            case PluginCommandAction.Refresh:
+                this.RequestRefresh(announceInChat: true);
+                return;
+            case PluginCommandAction.Recommend:
+            {
+                var count = this.QueueRecommendations(announce: true);
+                this.chatGui.Print(count > 0
+                    ? $"Asking the game's Recommended Gear for {count} classes and jobs; state.json follows when done."
+                    : "Recommended Gear is already being collected.", ChatTag);
+                return;
+            }
+            case PluginCommandAction.WriteState:
+            default:
+                this.lastWriteUtc = DateTime.UtcNow;
+                this.WriteState(announce: true);
+                return;
         }
-
-        this.lastWriteUtc = DateTime.UtcNow;
-        this.WriteState(announce: true);
     }
 
     /// <summary>
@@ -1109,11 +1373,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     /// <summary>Builds the snapshot on the framework thread, then serializes and writes it off-thread.</summary>
-    private void WriteState(bool announce)
+    private void WriteState(bool announce, Action<bool>? onCompleted = null, bool allowClosingRetainerFlush = false)
     {
         if (Interlocked.CompareExchange(ref this.writeInProgress, 1, 0) != 0)
         {
             this.log.Debug("Skipping write, previous write still in progress");
+            onCompleted?.Invoke(false);
             return;
         }
 
@@ -1128,14 +1393,15 @@ public sealed unsafe class Plugin : IDalamudPlugin
             this.log.Error(ex, "Failed to build state snapshot");
             if (announce)
                 this.chatGui.PrintError($"Snapshot failed: {ex.Message}", ChatTag);
+            onCompleted?.Invoke(false);
             return;
         }
 
-        var retainersChanged = this.MergeActiveRetainer(state);
+        var retainersChanged = this.MergeActiveRetainer(state, allowClosingRetainerFlush);
         var storedChanged = this.MergeStorage(state);
         state.UnlockItems = this.Collect(state, "unlockItems", () => this.ReadUnlockItems(state));
         var storedCopy = storedChanged ? new Dictionary<string, StoredState>(this.stored) : null;
-        var saved = new SavedSnapshot(DateTime.UtcNow, state.Inventory.Count, state.Character.ContentId);
+        var captured = DateTime.UtcNow;
         var summary = $"{state.Inventory.Count} items, {state.CompletedRecipes.Count} recipes, " +
                       $"{state.GatheredItems.Count} gathered, {state.CaughtFish.Count} fish, " +
                       $"{state.UnlockedMounts.Count} mounts, {state.UnlockedMinions.Count} minions, " +
@@ -1146,10 +1412,19 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         Task.Run(() =>
         {
+            var wroteState = false;
             try
             {
+                state.ReadAnswers(JsonOptions, (ex, name) => this.log.Warning(ex, "Could not include {Name} in the item snapshot", name));
                 WriteAtomic(this.statePath, JsonSerializer.Serialize(state, JsonOptions));
-                this.lastSaved = saved;
+                this.lastSaved = new SavedSnapshot(
+                    captured,
+                    state.Inventory.Count,
+                    state.Character.ContentId,
+                    [.. state.Keep],
+                    [.. state.Glamour.Yes],
+                    [.. state.Glamour.No]);
+                wroteState = true;
                 if (retainersChanged)
                     WriteAtomic(this.retainersPath, JsonSerializer.Serialize(state.Retainers, JsonOptions));
                 if (storedCopy != null)
@@ -1168,6 +1443,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             finally
             {
                 Volatile.Write(ref this.writeInProgress, 0);
+                onCompleted?.Invoke(wroteState);
             }
         });
     }
@@ -1564,141 +1840,63 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     /// <summary>
-    /// If a retainer's containers are currently loaded, snapshot them into the in-memory dictionary.
-    /// Always copies the accumulated dictionary onto <paramref name="state"/>. Returns true when the dictionary changed.
+    /// If a retainer is currently open at the summoning bell (or closing right after items moved),
+    /// snapshot her containers into the in-memory dictionary. Always copies the accumulated dictionary
+    /// onto <paramref name="state"/>. Returns true when the dictionary changed.
     /// </summary>
-    private bool MergeActiveRetainer(StateFile state)
+    private bool MergeActiveRetainer(StateFile state, bool allowClosingRetainerFlush = false)
     {
         var changed = false;
         try
         {
-            var manager = RetainerManager.Instance();
+            var now = DateTime.UtcNow;
+            this.ObserveRetainerSession(now);
+            var canRead = this.retainerSession.IsRetainerOpen || allowClosingRetainerFlush;
+            var manager = canRead ? RetainerManager.Instance() : null;
             var retainer = manager != null && manager->IsReady ? manager->GetActiveRetainer() : null;
-            if (retainer != null && retainer->RetainerId != 0 && RetainerInventoryLoaded())
+            if (canRead && retainer != null && retainer->RetainerId != 0 && RetainerInventoryLoaded())
             {
-                var record = new RetainerRecord
-                {
-                    Name = retainer->NameString,
-                    SeenAt = DateTime.UtcNow.ToString("o"),
-                };
+                var items = new List<ItemEntry>();
                 this.marketPriceFailed = false;
                 foreach (var container in RetainerContainers)
-                    this.AppendContainer(record.Items, container);
+                    this.AppendContainer(items, container);
                 if (this.marketPriceFailed)
                     state.Errors.Add("retainerMarketPrice");
 
-                // Switching retainers quickly can leave the previous retainer's items in the containers
-                // for a moment. On 2026-09-29 that saved Kitaret's 198 items, slot for slot, as Ironkeeper's.
-                // An exact match with a different retainer means the game has not loaded this one yet.
-                var id = retainer->RetainerId.ToString();
-                var pageItems = record.Items.Count(i => i.Container.StartsWith("RetainerPage"));
-                var copyOf = this.retainers.FirstOrDefault(r => r.Key != id && r.Value.Items.Count > 0 && SameItems(r.Value.Items, record.Items));
-                // A retainer whose pages are far off the game's own item count is still loading: on 2026-10-15
-                // Ironkeeper was saved with 0 of its 173 stacks, and Quill'keeper with 173 for its 162. Small
-                // differences (1-3) are normal while items move, so once she is saved with her window open only a
-                // larger gap waits.
-                var loading = retainer->ItemCount > 0 && Math.Abs(pageItems - (int)retainer->ItemCount) > 3;
-
-                // The game's item count is the one from when her window opened, so after an entrust or
-                // a withdrawal it no longer fits her pages (on 2026-11-24 it stayed at 159 while her pages went to
-                // 165). Once she has been saved with her window open, a read is saved when every item that changed
-                // on her changed the opposite way on the player since that save. Another retainer's items, or a
-                // half-loaded read, change items the player never moved, so those still wait.
-                if (this.confirmedRetainerId != id)
-                    this.ForgetConfirmedRetainer();
-
-                // Her first save after her window opens, or after a switch, needs her pages to match
-                // the game's count exactly and none of her containers to hold exactly what another retainer's does.
-                // On 2026-11-24 Quill'keeper was saved with 170 for her 169 under the gap of 3, while her page 7,
-                // market listings, gear and gil were still Ironkeeper's.
-                var firstRead = this.confirmedRetainerId == null;
-                var countOff = retainer->ItemCount > 0 && pageItems != (int)retainer->ItemCount;
-                var shared = firstRead && copyOf.Value == null
-                    ? this.retainers.Where(r => r.Key != id)
-                          .Select(r => (r.Value.Name, Containers: RetainerMoves.SharedContainers(record.Items, r.Value.Items)))
-                          .FirstOrDefault(s => s.Containers.Count > 0)
-                    : default;
-                var unchanged = this.retainers.TryGetValue(id, out var saved) && SameItems(saved.Items, record.Items);
-
-                var retainerTotals = RetainerMoves.Totals(record.Items);
-                var playerTotals = RetainerMoves.Totals(state.Inventory);
-                var moved = 0;
-                var mirrored = this.confirmedRetainerTotals != null && this.confirmedPlayerTotals != null
-                    && RetainerMoves.Mirrored(this.confirmedRetainerTotals, retainerTotals,
-                                              this.confirmedPlayerTotals, playerTotals, out moved);
-                var save = false;
-                if (copyOf.Value != null)
-                {
+                var candidate = new RetainerReadCandidate(
+                    retainer->RetainerId.ToString(),
+                    retainer->NameString,
+                    retainer->ItemCount,
+                    items);
+                var result = this.retainerMerger.Merge(
+                    this.retainers,
+                    candidate,
+                    state.Inventory,
+                    now,
+                    closingFlush: allowClosingRetainerFlush && !this.retainerSession.IsRetainerOpen);
+                if (result.Stale)
                     this.retainerStale = true;
-                    this.log.Warning("Retainer {Name} still shows {Other}'s items; waiting for the game to load it",
-                                     record.Name, copyOf.Value.Name);
-                }
-                else if (shared.Containers != null)
-                {
-                    this.retainerStale = true;
-                    this.log.Warning("Retainer {Name} still shows {Other}'s items in {Containers}; waiting for the game to load it",
-                                     record.Name, shared.Name, string.Join(", ", shared.Containers));
-                }
-                else if (firstRead && countOff)
-                {
-                    this.retainerStale = true;
-                    this.log.Warning("Retainer {Name}: {Pages} items in its pages but the game counts {Count}; waiting for it to load",
-                                     record.Name, pageItems, retainer->ItemCount);
-                }
-                else if (firstRead)
-                {
-                    this.log.Information("Retainer {Name}: {Pages} items in its pages, game item count {Count}",
-                                         record.Name, pageItems, retainer->ItemCount);
-                    save = true;
-                }
-                else if (mirrored)
-                {
-                    if (moved > 0)
-                        this.log.Information("Captured retainer:{Id} after items moved: {Moved} kinds of item, {Before} -> {Pages} items in its pages "
-                                             + "(the game's count {Count} is from when her window opened)",
-                                             id, moved, this.confirmedPageItems, pageItems, retainer->ItemCount);
-                    else if (unchanged)
-                        // Nothing changed since her last save, e.g. every 30 s after her window closed: no log line.
-                        this.log.Debug("Retainer {Name}: {Pages} items in its pages, unchanged", record.Name, pageItems);
-                    else if (pageItems == (int)retainer->ItemCount)
-                        this.log.Information("Retainer {Name}: {Pages} items in its pages, game item count {Count}",
-                                             record.Name, pageItems, retainer->ItemCount);
-                    else
-                        this.log.Information("Retainer {Name}: {Pages} items in its pages, as at her last save "
-                                             + "(the game's count {Count} is from when her window opened)",
-                                             record.Name, pageItems, retainer->ItemCount);
-                    save = true;
-                }
-                else if (loading)
-                {
-                    this.retainerStale = true;
-                    this.log.Warning("Retainer {Name}: {Pages} items in its pages but the game counts {Count}, and what changed on her "
-                                     + "since her last save ({Before} items) did not leave or reach the player's inventory; waiting",
-                                     record.Name, pageItems, retainer->ItemCount, this.confirmedPageItems);
-                }
-                else
-                {
-                    if (unchanged)
-                        this.log.Debug("Retainer {Name}: {Pages} items in its pages, unchanged", record.Name, pageItems);
-                    else if (pageItems == (int)retainer->ItemCount)
-                        this.log.Information("Retainer {Name}: {Pages} items in its pages, game item count {Count}",
-                                             record.Name, pageItems, retainer->ItemCount);
-                    else
-                        this.log.Warning("Retainer {Name}: {Pages} items in its pages, game item count {Count}; saving her, "
-                                         + "as a gap of 3 or less is normal while items move",
-                                         record.Name, pageItems, retainer->ItemCount);
-                    save = true;
-                }
-
-                if (save)
-                {
-                    this.retainers[id] = record;
+                if (result.Changed)
                     changed = true;
-                    this.confirmedRetainerId = id;
-                    this.confirmedRetainerTotals = retainerTotals;
-                    this.confirmedPlayerTotals = playerTotals;
-                    this.confirmedPageItems = pageItems;
+                if (result.LogMessage != null)
+                {
+                    switch (result.LogLevel)
+                    {
+                        case RetainerMergeLogLevel.Debug:
+                            this.log.Debug("{Message}", result.LogMessage);
+                            break;
+                        case RetainerMergeLogLevel.Information:
+                            this.log.Information("{Message}", result.LogMessage);
+                            break;
+                        case RetainerMergeLogLevel.Warning:
+                            this.log.Warning("{Message}", result.LogMessage);
+                            break;
+                    }
                 }
+            }
+            else if (allowClosingRetainerFlush && !this.retainerSession.IsRetainerOpen)
+            {
+                this.retainerMerger.ForgetConfirmed();
             }
         }
         catch (Exception ex)
@@ -1920,16 +2118,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
     }
 
-    private static bool SameItems(List<ItemEntry> a, List<ItemEntry> b)
-    {
-        if (a.Count != b.Count)
-            return false;
-        static string Key(ItemEntry i) => $"{i.Container}/{i.Slot}/{i.ItemId}/{i.Quantity}/{i.Hq}";
-        var left = a.Select(Key).OrderBy(k => k, StringComparer.Ordinal);
-        var right = b.Select(Key).OrderBy(k => k, StringComparer.Ordinal);
-        return left.SequenceEqual(right);
-    }
-
     private bool SaddlebagWindowOpen() => this.VisibleAddon("InventoryBuddy") != null;
 
     private static bool IsInSaddlebag(ItemEntry item) => item.Container
@@ -1965,7 +2153,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             foreach (var (id, record) in this.retainers.OrderBy(r => r.Value.SeenAt, StringComparer.Ordinal).ToList())
             {
                 var original = this.retainers.FirstOrDefault(r => r.Key != id && r.Value.Items.Count > 0
-                    && string.CompareOrdinal(r.Value.SeenAt, record.SeenAt) < 0 && SameItems(r.Value.Items, record.Items));
+                    && string.CompareOrdinal(r.Value.SeenAt, record.SeenAt) < 0 && RetainerSnapshotMerger.SameItems(r.Value.Items, record.Items));
                 if (original.Value != null)
                 {
                     this.retainers.Remove(id);

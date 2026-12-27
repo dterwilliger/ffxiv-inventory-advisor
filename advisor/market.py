@@ -11,17 +11,19 @@ import json
 import sys
 import time
 import urllib.parse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Iterable
 
 try:  # package import (tests, python -m advisor.advisor)
     from advisor import advisor as adv
+    from advisor import bagmess as bm
 except ImportError:  # python advisor/advisor.py puts advisor/ itself on sys.path
     import advisor as adv  # type: ignore[no-redef]
+    import bagmess as bm  # type: ignore[no-redef]
 
 MARKET_SLOTS_PER_RETAINER = 20
-MAX_LISTING_STACK = 99
+MAX_LISTING_STACK = adv.LISTING_MAX
 DEFAULT_EMPTY_PRICE = 50_000
 EXCEPTION_MIN_SALES = 3  # region sales needed before the cross-world exception applies
 TROLL_MIN_PRICE = 100_000_000
@@ -36,7 +38,7 @@ STORAGE_CONTAINERS = {
     "RetainerPage5", "RetainerPage6", "RetainerPage7",
 }
 
-BUCKET_ORDER = {"material": 0, "materia": 1, "seed": 2, "other": 3, "gear": 4}
+BUCKET_ORDER = {"seed": 0, "material": 1, "materia": 2, "other": 3, "gear": 4}
 
 
 RETRY_STATUSES = (429, 500, 502, 503, 504)
@@ -396,12 +398,54 @@ def _open_level_recipes(data: adv.StaticData, completed: set[int]) -> set[int]:
     return needed
 
 
+def _piece_key(x: adv.Entry | bm.Piece) -> tuple:
+    return (x.item_id, x.hq, x.container, x.owner, x.slot)
+
+
+def gear_to_sell(verdicts: list[bm.Verdict], unchecked: list[str]) -> Counter:
+    """The stored pieces bagmess itself would LIST. None of them when a keep check could not run."""
+    return Counter() if unchecked else Counter(_piece_key(v.piece) for v in verdicts if v.action == "LIST")
+
+
+def sale_candidates(inv: adv.Inventory, data: adv.StaticData, marketable: set[int] | None,
+                    rules: adv.KeepRules, in_use: set[int], gear: Counter,
+                    allow_split: bool = False) -> list[tuple[adv.Entry, int]]:
+    """(stack, units of it that may be listed): what no other command keeps or uses."""
+    open_needed = _open_level_recipes(data, inv.completed or set())
+    held = adv.kept_units(rules, data, inv.entries)
+    pieces = Counter(gear)
+    out = []
+    for e in inv.entries:
+        it = data.items.get(e.item_id)
+        if e.container not in STORAGE_CONTAINERS or not it or it.untradable:
+            continue
+        if marketable is not None and e.item_id not in marketable:
+            continue
+        if adv.always_kept(data, e.item_id) or adv._is_crystal(data, e.item_id):
+            continue
+        if adv.is_consumable(data, e.item_id) and not data.uses.get(e.item_id):
+            continue
+        if e.item_id in open_needed or e.item_id in in_use:
+            continue
+        units = e.quantity - held.get(id(e), 0)
+        if units <= 0 or (not allow_split and units > MAX_LISTING_STACK):
+            continue
+        if adv.is_gear(data, e.item_id):
+            if pieces[_piece_key(e)] <= 0:
+                continue
+            pieces[_piece_key(e)] -= 1
+        out.append((e, units))
+    return out
+
+
 def analyse_market(
     inv: adv.Inventory,
     data: adv.StaticData,
     live_boards: dict[int, dict] | None,
     marketable: set[int] | None,
-    keep_ids: set[int] | None = None,
+    rules: adv.KeepRules | None = None,
+    in_use: set[int] | None = None,
+    gear: Counter | None = None,
     empty_price: int = DEFAULT_EMPTY_PRICE,
     allow_split: bool = False,
     slots_override: int | None = None,
@@ -420,8 +464,13 @@ def analyse_market(
     region_boards holds the region-wide boards of thin-board items, for the rule's cross-world
     exception; None means it was not checked. A thin-board item in `region_unavailable` (its
     region lookup failed) is UNPRICED too.
+
+    rules is keep.json, in_use what cleanup would have you craft or use (worked out here when not
+    given), and gear what bagmess would LIST (gear_to_sell); without it no gear is a candidate.
     """
-    keep_ids = keep_ids or set()
+    rules = rules or adv.KeepRules()
+    in_use = adv.materials_in_use(inv, data) if in_use is None else in_use
+    gear = gear or Counter()
     region_unavailable = set(region_unavailable or ())
 
     def rule_price(item_id: int, hq: bool, vendor: int) -> tuple[dict | None, int | None, str]:
@@ -432,9 +481,7 @@ def analyse_market(
             region_board=region_board, region_failed=item_id in region_unavailable)
         return board, target, reason
 
-    completed = inv.completed or set()
     own_retainers = set(inv.retainers)
-    open_needed = _open_level_recipes(data, completed)
 
     # 1. Active listings + free slots per retainer
     listed_counts: dict[str, int] = {r: 0 for r in inv.retainers}
@@ -474,24 +521,10 @@ def analyse_market(
     show = slots_override if slots_override is not None else total_free
     retainers_with_room = {r for r, f in free_slots.items() if f > 0}
 
-    # 2. Unlisted SAFE marketable candidates across storage
+    # 2. Unlisted candidates across storage
     candidates: list[dict] = []
-    for e in inv.entries:
-        if e.container not in STORAGE_CONTAINERS:
-            continue
-        it = data.items.get(e.item_id)
-        if not it or it.untradable:
-            continue
-        if marketable is not None and e.item_id not in marketable:
-            continue
-        if e.item_id in keep_ids or adv.always_kept(data, e.item_id) or adv._is_crystal(data, e.item_id):
-            continue
-        if adv.is_consumable(data, e.item_id) and not data.uses.get(e.item_id):
-            continue
-        if e.item_id in open_needed:
-            continue
-        if not allow_split and e.quantity > MAX_LISTING_STACK:
-            continue
+    for e, units in sale_candidates(inv, data, marketable, rules, in_use, gear, allow_split):
+        it = data.items[e.item_id]
 
         bucket = _candidate_bucket(data, e.item_id)
         where = e.owner if e.owner else ("Saddlebag" if e.container.startswith(("Saddle", "Premium")) else "Bags")
@@ -504,7 +537,7 @@ def analyse_market(
             if region_sales:
                 signal = _median(region_sales)
                 signal_src = f"region median of {len(region_sales)} sale{'s' if len(region_sales) != 1 else ''}"
-        qty_list = min(e.quantity, MAX_LISTING_STACK)
+        qty_list = min(units, MAX_LISTING_STACK)
         # What the stack can really fetch: the signal, or the list price when that is lower.
         rank_price = min(signal, target) if (signal is not None and target is not None) else signal
         stack_val = (rank_price * qty_list) if rank_price is not None else None
@@ -515,7 +548,7 @@ def analyse_market(
         candidates.append({
             "itemId": e.item_id,
             "item": it.name,
-            "quantity": e.quantity,
+            "quantity": units,
             "hq": e.hq,
             "where": where,
             "container": e.container,
@@ -527,13 +560,13 @@ def analyse_market(
             "reason": reason,
         })
 
-    # Best first: priced stacks by what they can really fetch, then a stack already on a
-    # retainer with free slots, then kind (materials first). Stacks with no price signal last.
+    # Seeds, materials, materia, then gear (Daniel, 2026-12-24). Within a kind: priced stacks by
+    # what they can really fetch, then a stack already on a retainer with free slots.
     candidates.sort(key=lambda c: (
+        BUCKET_ORDER.get(c["bucket"], 99),
         0 if c["stackValue"] is not None else 1,
         -(c["stackValue"] or 0),
         0 if c["onFreeRetainer"] else 1,
-        BUCKET_ORDER.get(c["bucket"], 99),
         c["item"].lower(),
     ))
 
@@ -627,8 +660,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="offline mode: skip Universalis lookups")
     p.add_argument("--fresh", action="store_true",
                    help="bypass the 15-minute live market cache")
-    p.add_argument("--keep-file", type=Path, default=adv.DEFAULT_KEEP,
+    p.add_argument("--keep-file", type=Path, default=None,
                    help=f"items you keep (default: {adv.DEFAULT_KEEP})")
+    p.add_argument("--answers", type=Path, default=None, help="glamour answers for gear (default: bagmess's)")
     p.add_argument("--slots", type=int, default=None,
                    help="how many listing candidates to show (default: the free slots)")
     p.add_argument("--allow-split", action="store_true",
@@ -649,9 +683,20 @@ def run_market(argv: list[str]) -> int:
         adv.log(f"state.json not found at {state_path}; pass --state")
         return 2
     inv = adv.load_state(state_path)
-    csv_dir = adv.ensure_sheets(args.cache_dir, refresh=args.refresh_static)
+    csv_dir = adv.ensure_sheets(args.cache_dir, refresh=args.refresh_static, game_version=inv.game_version)
     data = adv.load_static(csv_dir)
-    keep_ids = adv.load_keep(args.keep_file)
+    rules = adv.report_rules(args.keep_file, inv.raw)
+    in_use = adv.materials_in_use(inv, data)
+    try:
+        _, verdicts, _, _, _, unchecked = bm.evaluate(
+            inv.raw, cache_dir=args.cache_dir, answers=args.answers, keep_file=args.keep_file,
+            refresh=args.refresh_static, no_market=True, sdata=data)
+        gear = gear_to_sell(verdicts, unchecked)
+        if unchecked:
+            adv.log(f"WARNING: no gear is offered: {', '.join(unchecked)} could not be checked")
+    except Exception as e:  # without bagmess's answer no piece is safe to offer
+        adv.log(f"WARNING: no gear is offered ({e})")
+        gear = Counter()
 
     scope = args.world or inv.world or adv.DEFAULT_SCOPE
     marketable: set[int] | None = None
@@ -667,24 +712,11 @@ def run_market(argv: list[str]) -> int:
         except Exception as e:
             adv.log(f"marketable lookup failed ({e}); continuing")
 
-        # Collect item IDs we need live board data for (active listings + SAFE storage candidates).
-        completed = inv.completed or set()
-        open_needed = _open_level_recipes(data, completed)
-        needed_ids: set[int] = set()
-        needed: set[tuple[int, bool]] = set()
-        for e in inv.entries:
-            if e.container == "RetainerMarket":
-                needed_ids.add(e.item_id)
-                needed.add((e.item_id, e.hq))
-            elif e.container in STORAGE_CONTAINERS:
-                it = data.items.get(e.item_id)
-                if (it and not it.untradable and e.item_id not in keep_ids
-                        and not adv.always_kept(data, e.item_id) and not adv._is_crystal(data, e.item_id)
-                        and e.item_id not in open_needed
-                        and (args.allow_split or e.quantity <= MAX_LISTING_STACK)
-                        and (marketable is None or e.item_id in marketable)):
-                    needed_ids.add(e.item_id)
-                    needed.add((e.item_id, e.hq))
+        # Live boards for active listings and the storage candidates.
+        offered = sale_candidates(inv, data, marketable, rules, in_use, gear, args.allow_split)
+        needed = {(e.item_id, e.hq) for e, _ in offered}
+        needed |= {(e.item_id, e.hq) for e in inv.entries if e.container == "RetainerMarket"}
+        needed_ids = {i for i, _ in needed}
         live = get_live_listings(args.cache_dir, scope, needed_ids, fresh=args.fresh)
         live_boards, unavailable, market_down = live.boards, live.failed, live.down
         if live.failed:
@@ -711,7 +743,9 @@ def run_market(argv: list[str]) -> int:
 
     res = analyse_market(
         inv, data, live_boards, marketable,
-        keep_ids=keep_ids,
+        rules=rules,
+        in_use=in_use,
+        gear=gear,
         empty_price=args.empty_price,
         allow_split=args.allow_split,
         slots_override=args.slots,

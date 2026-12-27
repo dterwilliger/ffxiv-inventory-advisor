@@ -44,4 +44,14 @@ public sealed class TransientOpens
         this.current = null;
         this.held = false;
     }
+
+    /// <summary>The open retainer was dismissed; forget it so reopening the same retainer counts as a new open.</summary>
+    public void ClearRetainer()
+    {
+        if (this.current != null && this.current.StartsWith("retainer:", StringComparison.Ordinal))
+        {
+            this.current = null;
+            this.held = false;
+        }
+    }
 }

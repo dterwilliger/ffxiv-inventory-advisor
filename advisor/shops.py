@@ -94,14 +94,9 @@ class ShopIndex:
         return best, len(cheapest)
 
 
-def ensure_shop_sheets(cache_dir: Path, refresh: bool = False) -> Path:
-    csv_dir = adv.ensure_sheets(cache_dir, refresh=refresh)
-    for name in SHOP_SHEETS:
-        path = csv_dir / f"{name}.csv"
-        if refresh or not path.exists() or path.stat().st_size == 0:
-            adv.log(f"downloading {name}.csv ...")
-            path.write_text(adv.fetch_sheet_text(name), encoding="utf-8")
-    return csv_dir
+def ensure_shop_sheets(cache_dir: Path, refresh: bool = False, game_version: str | None = None) -> Path:
+    adv.ensure_sheets(cache_dir, refresh=refresh, game_version=game_version)
+    return adv.ensure_sheet_set(cache_dir, SHOP_SHEETS, refresh=refresh, game_version=game_version)
 
 
 def _row_id(key: str) -> int:
@@ -273,10 +268,11 @@ def _from_plain(d: dict) -> ShopIndex:
                      by_reward={k: [exchanges[n] for n in v] for k, v in d["by_reward"].items()})
 
 
-def load_shops_cached(cache_dir: Path, price_mid: dict[int, int], refresh: bool = False) -> ShopIndex:
+def load_shops_cached(cache_dir: Path, price_mid: dict[int, int], refresh: bool = False,
+                      game_version: str | None = None) -> ShopIndex:
     """load_shops, kept as a pickle of plain data next to the sheets so cleanup does not reread
     ~30 MB on every run. It is rebuilt whenever any sheet it was made from changes."""
-    csv_dir = ensure_shop_sheets(cache_dir, refresh=refresh)
+    csv_dir = ensure_shop_sheets(cache_dir, refresh=refresh, game_version=game_version)
     sources = [csv_dir / f"{n}.csv" for n in SHOP_SHEETS + ["Item"]]
     stamp = (CACHE_VERSION, tuple((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in sources))
     path = cache_dir / "shops.pickle"

@@ -86,15 +86,8 @@ class RetainerSpec:
     source: str = "state"           # state, override, inferred
 
 
-def ensure_venture_sheets(cache_dir: Path, refresh: bool = False) -> Path:
-    csv_dir = cache_dir / "csv"
-    csv_dir.mkdir(parents=True, exist_ok=True)
-    for name in VENTURE_SHEETS:
-        target = csv_dir / f"{name}.csv"
-        if refresh or not target.exists():
-            adv.log(f"downloading {name}.csv ...")
-            target.write_text(adv.fetch_sheet_text(name), encoding="utf-8")
-    return csv_dir
+def ensure_venture_sheets(cache_dir: Path, refresh: bool = False, game_version: str | None = None) -> Path:
+    return adv.ensure_sheet_set(cache_dir, VENTURE_SHEETS, refresh=refresh, game_version=game_version)
 
 
 def load_ventures(csv_dir: Path) -> list[VentureTask]:
@@ -533,8 +526,8 @@ def run_ventures(argv: list[str]) -> int:
         adv.log(str(e))
         return 2
 
-    csv_dir = adv.ensure_sheets(args.cache_dir, refresh=args.refresh_static)
-    ensure_venture_sheets(args.cache_dir, refresh=args.refresh_static)
+    csv_dir = adv.ensure_sheets(args.cache_dir, refresh=args.refresh_static, game_version=inv.game_version)
+    ensure_venture_sheets(args.cache_dir, refresh=args.refresh_static, game_version=inv.game_version)
     data = adv.load_static(csv_dir)
     tasks = load_ventures(csv_dir)
 

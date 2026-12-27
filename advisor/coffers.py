@@ -25,7 +25,7 @@ import json
 import re
 import sys
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -128,6 +128,7 @@ class Held:
     item_id: int
     where: str
     quantity: int = 1
+    entry: adv.Entry | None = None   # the stack it was read from
 
 
 @dataclass
@@ -151,6 +152,7 @@ class Advice:
     instead: str = ""
     elsewhere: set[str] = field(default_factory=set)   # covered jobs whose only covering piece is out of sight
     price: str = ""                 # market price, when the advice is to sell it unopened
+    kept: bool = False              # the player keeps it: never opened, sold or used up
 
 
 def held_coffers(state: dict, cdata: CofferData) -> tuple[list[Held], list[Held]]:
@@ -166,7 +168,9 @@ def held_coffers(state: dict, cdata: CofferData) -> tuple[list[Held], list[Held]
             continue
         iid = adv._to_int(str(row.get("itemId", 0))) % adv.HQ_ID_OFFSET
         p = bm.Piece(key=0, item_id=iid, hq=False, container=c, owner=owner)
-        h = Held(item_id=iid, where=p.where, quantity=adv._to_int(str(row.get("quantity", 1)), 1))
+        qty = adv._to_int(str(row.get("quantity", 1)), 1)
+        e = adv.Entry(iid, qty, False, c, owner, adv._to_int(str(row.get("slot", -1)), -1))
+        h = Held(item_id=iid, where=p.where, quantity=qty, entry=e)
         if iid in cdata.coffers:
             gear.append(h)
         elif iid in cdata.other:
@@ -248,6 +252,7 @@ def instead(coffer: Coffer, data: bm.GearData, later: list[Option], look: bool =
 
 
 SELL_UNOPENED = "sell it unopened on the market board"
+KEPT_COFFER = "keep it: you keep this item (cleanup keep list)"
 WIDER = {"dc": "the data center", "region": "the region"}   # where a price comes from when the world has none
 
 
@@ -309,6 +314,9 @@ def format_advice(a: Advice, data: bm.GearData, every_job: bool = False) -> list
     qty = f" x{a.held.quantity}" if a.held.quantity > 1 else ""
     out = [f"{c.name}{qty} ({a.held.where}): level {c.level}, {SLOT_LABEL[c.slot]}, IL {c.ilvl}"]
     shown = 10**6 if every_job else SHOWN
+    if a.kept:
+        out.append(f"  {a.instead}")
+        return out
     if a.best:
         o = a.best
         out.append(f"  OPEN ON {o.job} ({o.level}): {_content_text(c, o.job, data)} (IL {c.ilvl}) for the "
@@ -381,6 +389,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all-jobs", action="store_true", help="name every job on each line, not just the first few")
     p.add_argument("--world", default=None, help="world or data center for prices (default: the character's world)")
     p.add_argument("--no-market", action="store_true", help="skip Universalis: no price on sell-unopened lines")
+    p.add_argument("--keep-file", type=Path, default=None,
+                   help=f"items you keep, set with the cleanup keep command (default {adv.DEFAULT_KEEP})")
     p.add_argument("--json", type=Path, default=None, help="also write the advice as JSON")
     p.add_argument("--no-table", action="store_true", help="do not print to stdout")
     return p
@@ -394,13 +404,26 @@ def run_coffers(argv: list[str]) -> int:
         return 2
     with open(state_path, encoding="utf-8-sig") as f:
         state = json.load(f)
-    csv_dir = bm.ensure_gear_sheets(args.cache_dir, refresh=args.refresh_static)
+    gv = str(state.get("gameVersion") or "").strip()
+    csv_dir = bm.ensure_gear_sheets(args.cache_dir, refresh=args.refresh_static, game_version=gv)
     data = bm.load_gear(csv_dir)
     cdata = load_coffers(csv_dir, data)
     pieces = bm.pieces_from_state(state, data)
     levels = bm.played_jobs({str(k): adv._to_int(str(v)) for k, v in (state.get("jobLevels") or {}).items()})
     held, fixed = held_coffers(state, cdata)
-    advice = [advise(cdata.coffers[h.item_id], h, pieces, data, levels) for h in held]
+    rules = adv.report_rules(args.keep_file, state)
+    # No kind covers a coffer, so an id or an amount is all that keeps one.
+    units = adv.kept_units(replace(rules, kinds=set()), None, [h.entry for h in held])
+    advice = []
+    for h in held:
+        keep = units.get(id(h.entry), 0)
+        for quantity, kept in ((keep, True), (h.quantity - keep, False)):
+            if quantity <= 0:
+                continue
+            a = advise(cdata.coffers[h.item_id], replace(h, quantity=quantity), pieces, data, levels)
+            if kept:
+                a.kept, a.best, a.also, a.later, a.instead = True, None, [], [], KEPT_COFFER
+            advice.append(a)
     sell = [a for a in advice if a.instead.startswith(SELL_UNOPENED)]
     if sell and not args.no_market:
         scope = args.world or (state.get("character") or {}).get("world") or adv.DEFAULT_SCOPE
