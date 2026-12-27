@@ -87,7 +87,11 @@ internal sealed class VerdictOverlay
         _ => AdviceState.Missing,
     };
 
-    public IReadOnlyList<IGrouping<string, VerdictEntry>> Groups { get; private set; } = [];
+    private HashSet<string>? silent;
+
+    public IReadOnlyDictionary<string, VerdictEntry> Entries => this.verdicts;
+
+    public IReadOnlyList<ReadyRecipe> Recipes { get; private set; } = [];
 
     public int Count => this.verdicts.Count;
 
@@ -100,16 +104,18 @@ internal sealed class VerdictOverlay
         contentId != 0 && !string.IsNullOrEmpty(this.characterContentId)
         && this.characterContentId != contentId.ToString(CultureInfo.InvariantCulture);
 
-    public void Poll(DateTime nowUtc)
+    /// <summary>Reads verdicts.json when it has changed; checked once a second unless forced.</summary>
+    public void Poll(DateTime nowUtc, bool force = false)
     {
-        if ((nowUtc - this.lastPollUtc).TotalSeconds < 1)
+        if (!force && (nowUtc - this.lastPollUtc).TotalSeconds < 1)
             return;
         this.lastPollUtc = nowUtc;
 
         if (!File.Exists(this.verdictsPath))
         {
-            this.Groups = [];
+            this.Recipes = [];
             this.verdicts = new();
+            this.silent = null;
             this.writtenAtUtc = null;
             this.advisorVersion = null;
             this.reader.Reset();
@@ -132,8 +138,8 @@ internal sealed class VerdictOverlay
                 throw new InvalidDataException("verdicts object missing or holding a null field");
 
             this.verdicts = parsed.Verdicts;
-            this.Groups = this.verdicts.Values.OrderBy(v => v.Name).GroupBy(v => v.Action)
-                .OrderBy(g => g.Key).ToArray();
+            this.silent = parsed.Silent;
+            this.Recipes = parsed.Recipes ?? [];
             this.characterContentId = parsed.CharacterContentId;
             this.advisorVersion = parsed.AdvisorVersion;
             this.writtenAtUtc = DateTimeOffset.TryParse(
@@ -148,8 +154,9 @@ internal sealed class VerdictOverlay
         }
         catch (Exception ex)
         {
-            this.Groups = [];
+            this.Recipes = [];
             this.verdicts = new();
+            this.silent = null;
             this.writtenAtUtc = null;
             this.advisorVersion = null;
             if (ex is IOException or UnauthorizedAccessException)
@@ -160,7 +167,8 @@ internal sealed class VerdictOverlay
         }
     }
 
-    public void Draw(ulong hoveredItem, HoverAnchorInput? anchor = null)
+    /// <summary>holds says whether the player carries the item now, by id and HQ.</summary>
+    public void Draw(ulong hoveredItem, HoverAnchorInput? anchor = null, Func<uint, bool, bool>? holds = null)
     {
         if (hoveredItem == 0 || this.verdicts.Count == 0)
         {
@@ -171,18 +179,15 @@ internal sealed class VerdictOverlay
         var isHq = hoveredItem > 1_000_000;
         var itemId = (uint)(isHq ? hoveredItem - 1_000_000 : hoveredItem);
         var key = $"{itemId}:{(isHq ? "hq" : "nq")}";
-        if (!this.verdicts.TryGetValue(key, out var entry))
+        this.verdicts.TryGetValue(key, out var entry);
+        var line = entry is not null ? HoverLine.Text(entry, this.writtenAtUtc, DateTime.UtcNow)
+            : HoverLine.IsNew(itemId, key, this.silent) && holds?.Invoke(itemId, isHq) == true ? HoverLine.New
+            : null;
+        if (line is null)
         {
             this.UpdateHoverTracking(hoveredItem, anchor);
             return;
         }
-
-        var baseText = string.IsNullOrWhiteSpace(entry.Summary) ? entry.Action : entry.Summary;
-        if (string.IsNullOrWhiteSpace(baseText))
-            return;
-
-        var age = FormatAge(this.writtenAtUtc, DateTime.UtcNow);
-        var line = age is not null ? $"{baseText} ({age})" : baseText;
 
         var mouse = anchor?.MousePos ?? ImGui.GetMousePos();
         var vp = ImGui.GetMainViewport();

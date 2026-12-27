@@ -13,7 +13,7 @@ import time
 import urllib.parse
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 try:  # package import (tests, python -m advisor.advisor)
     from advisor import advisor as adv
@@ -29,7 +29,9 @@ EXCEPTION_MIN_SALES = 3  # region sales needed before the cross-world exception 
 TROLL_MIN_PRICE = 100_000_000
 TROLL_AVG_MULTIPLIER = 10
 LIVE_CACHE_TTL_SECONDS = 900  # 15 min
-LIVE_BATCH_SIZE = 8
+# Universalis takes up to 100 ids. Half of that answers in one quick request and halves well when
+# a request has to be split.
+LIVE_BATCH_SIZE = 50
 
 STORAGE_CONTAINERS = {
     "Inventory1", "Inventory2", "Inventory3", "Inventory4",
@@ -212,6 +214,54 @@ def get_live_listings(
     return run
 
 
+def rule_boards(cache_dir: Path, scope: str, needed: set[tuple[int, bool]], own: set[str],
+                region: str | None = None, fresh: bool = False
+                ) -> tuple[FetchRun, dict[int, dict] | None, set[int]]:
+    """The boards the pricing rule needs for (item id, HQ) pairs: (the world lookup, region boards for
+    the thin ones or None when there are none, thin items whose region lookup failed)."""
+    live = get_live_listings(cache_dir, scope, {i for i, _ in needed}, fresh=fresh)
+    if live.failed:
+        adv.log(f"Universalis {'is unavailable' if live.down else 'failed for some items'} "
+                f"({live.last_error}); {len(live.failed)} items left unpriced, continuing without prices for them")
+
+    # The rule's cross-world exception: thin boards are checked against region-wide sales.
+    thin_ids = {iid for iid, hq in needed
+                if iid in live.boards and len(competitor_prices(live.boards[iid], hq, own)[0]) <= 1}
+    if not thin_ids:
+        return live, None, set()
+    region = region or resolve_region(cache_dir, scope)
+    if region is None:
+        adv.log(f"no region found for {scope}; {len(thin_ids)} thin-board items left unpriced, "
+                "continuing without prices for them")
+        return live, {}, thin_ids
+    cross = get_live_listings(cache_dir, region, thin_ids, fresh=fresh, listings=0)
+    if cross.failed:
+        adv.log(f"cross-world check on {region} failed ({cross.last_error}); "
+                f"{len(cross.failed)} thin-board items left unpriced, continuing without prices for them")
+    return live, cross.boards, cross.failed
+
+
+def asking_prices(cache_dir: Path, scope: str, data: adv.StaticData, keys: Iterable[tuple[int, bool]],
+                  own: set[str]) -> dict[tuple[int, bool], int]:
+    """The price the pricing rule asks for each (item id, HQ) the market takes. A pair with no checked
+    board has no entry: the caller says there is no price rather than guess one."""
+    keys = set(keys)
+    if not keys:
+        return {}
+    marketable = adv.get_marketable(cache_dir)   # an unmarketable item would read as an empty board
+    needed = {(i, hq) for i, hq in keys if i in marketable}
+    live, region_boards, region_failed = rule_boards(cache_dir, scope, needed, own)
+    prices: dict[tuple[int, bool], int] = {}
+    for item_id, hq in needed:
+        item = data.items.get(item_id)
+        price, _ = compute_rule_price(
+            live.boards.get(item_id), hq, own, vendor_price=item.price_low if item else 0,
+            region_board=(region_boards or {}).get(item_id), region_failed=item_id in region_failed)
+        if price is not None:
+            prices[(item_id, hq)] = price
+    return prices
+
+
 def _sales(board: dict | None, hq: bool) -> list[int]:
     """Recent same-quality sale prices on a board, cheapest first."""
     return sorted(
@@ -337,28 +387,6 @@ def price_signal(board: dict | None, hq: bool, own_retainers: set[str]) -> tuple
     return None, ""
 
 
-def _find_current_asking(board: dict | None, retainer: str, hq: bool, qty: int) -> int | None:
-    if not board:
-        return None
-    r_low = retainer.lower()
-    matches = [
-        int(lst.get("pricePerUnit", 0))
-        for lst in (board.get("listings") or [])
-        if str(lst.get("retainerName") or "").lower() == r_low
-        and bool(lst.get("hq", False)) == hq
-        and int(lst.get("pricePerUnit", 0)) > 0
-    ]
-    if not matches:
-        return None
-    # Prefer exact quantity match if multiple identical listings exist
-    for lst in board.get("listings") or []:
-        if (str(lst.get("retainerName") or "").lower() == r_low
-                and bool(lst.get("hq", False)) == hq
-                and int(lst.get("quantity", 0)) == qty):
-            return int(lst.get("pricePerUnit", 0))
-    return matches[0]
-
-
 def _candidate_bucket(data: adv.StaticData, item_id: int) -> str:
     it = data.items.get(item_id)
     if not it:
@@ -409,7 +437,8 @@ def gear_to_sell(verdicts: list[bm.Verdict], unchecked: list[str]) -> Counter:
 
 def sale_candidates(inv: adv.Inventory, data: adv.StaticData, marketable: set[int] | None,
                     rules: adv.KeepRules, in_use: set[int], gear: Counter,
-                    allow_split: bool = False) -> list[tuple[adv.Entry, int]]:
+                    allow_split: bool = False,
+                    proof: Callable[[int], str] | None = None) -> list[tuple[adv.Entry, int]]:
     """(stack, units of it that may be listed): what no other command keeps or uses."""
     open_needed = _open_level_recipes(data, inv.completed or set())
     held = adv.kept_units(rules, data, inv.entries)
@@ -426,6 +455,9 @@ def sale_candidates(inv: adv.Inventory, data: adv.StaticData, marketable: set[in
         if adv.is_consumable(data, e.item_id) and not data.uses.get(e.item_id):
             continue
         if e.item_id in open_needed or e.item_id in in_use:
+            continue
+        if (proof and not adv.is_gear(data, e.item_id) and e.item_id not in rules.amounts
+                and not proof(e.item_id)):
             continue
         units = e.quantity - held.get(id(e), 0)
         if units <= 0 or (not allow_split and units > MAX_LISTING_STACK):
@@ -446,6 +478,7 @@ def analyse_market(
     rules: adv.KeepRules | None = None,
     in_use: set[int] | None = None,
     gear: Counter | None = None,
+    proof: Callable[[int], str] | None = None,
     empty_price: int = DEFAULT_EMPTY_PRICE,
     allow_split: bool = False,
     slots_override: int | None = None,
@@ -492,8 +525,8 @@ def analyse_market(
         ret_name = e.owner or "?"
         listed_counts[ret_name] = listed_counts.get(ret_name, 0) + 1
         it = data.items.get(e.item_id)
-        board, target, reason = rule_price(e.item_id, e.hq, it.price_low if it else 0)
-        current = _find_current_asking(board, ret_name, e.hq, e.quantity)
+        _, target, reason = rule_price(e.item_id, e.hq, it.price_low if it else 0)
+        current = e.price
         if target is None:
             status = "UNPRICED"
         elif current is None:
@@ -516,14 +549,21 @@ def analyse_market(
             "reason": reason,
         })
 
-    free_slots = {r: max(0, MARKET_SLOTS_PER_RETAINER - c) for r, c in listed_counts.items()}
+    # The game's own count can be below the saved listings: some sold since the retainer was last opened.
+    stale: dict[str, dict[str, int]] = {}
+    for name, saved in listed_counts.items():
+        counted = inv.retainer_meta.get(name, {}).get("marketItemCount")
+        if isinstance(counted, int) and 0 <= counted < saved:
+            stale[name] = {"saved": saved, "game": counted}
+    free_slots = {r: max(0, MARKET_SLOTS_PER_RETAINER - (stale[r]["game"] if r in stale else c))
+                  for r, c in listed_counts.items()}
     total_free = sum(free_slots.values())
     show = slots_override if slots_override is not None else total_free
     retainers_with_room = {r for r, f in free_slots.items() if f > 0}
 
     # 2. Unlisted candidates across storage
     candidates: list[dict] = []
-    for e, units in sale_candidates(inv, data, marketable, rules, in_use, gear, allow_split):
+    for e, units in sale_candidates(inv, data, marketable, rules, in_use, gear, allow_split, proof):
         it = data.items[e.item_id]
 
         bucket = _candidate_bucket(data, e.item_id)
@@ -577,6 +617,7 @@ def analyse_market(
         "marketDown": market_down,
         "unpricedItems": sorted(unavailable),
         "freeSlots": free_slots,
+        "staleListings": stale,
         "totalFreeSlots": total_free,
         "showCandidates": show,
         "reprice": reprice_rows,
@@ -593,6 +634,9 @@ def format_market(res: dict, inv: adv.Inventory, scope: str | None) -> str:
 
     slot_str = ", ".join(f"{r} {f} free" for r, f in res["freeSlots"].items()) or "none"
     lines.append(f"market slots ({res['totalFreeSlots']} free total): {slot_str}")
+    for name, n in res.get("staleListings", {}).items():
+        lines.append(f"WARNING: the game counts {n['game']} listing{'s' if n['game'] != 1 else ''} for {name} and "
+                     f"{n['saved']} are saved: open {name} at a summoning bell again. Free slots follow the game's count.")
     if not res.get("saddlebagRead", adv.saddlebag_read(inv)):
         lines.append(f"WARNING: {adv.SADDLEBAG_WARNING}")
 
@@ -706,6 +750,7 @@ def run_market(argv: list[str]) -> int:
     region_boards: dict[int, dict] | None = None
     region_unavailable: set[int] = set()
 
+    proof = None
     if not args.no_market:
         try:
             marketable = adv.get_marketable(args.cache_dir)
@@ -713,34 +758,16 @@ def run_market(argv: list[str]) -> int:
             adv.log(f"marketable lookup failed ({e}); continuing")
 
         # Live boards for active listings and the storage candidates.
-        offered = sale_candidates(inv, data, marketable, rules, in_use, gear, args.allow_split)
+        proof = adv.proof_for(inv, data, args.cache_dir, marketable, refresh=args.refresh_static)
+        offered = sale_candidates(inv, data, marketable, rules, in_use, gear, args.allow_split, proof)
         needed = {(e.item_id, e.hq) for e, _ in offered}
         needed |= {(e.item_id, e.hq) for e in inv.entries if e.container == "RetainerMarket"}
-        needed_ids = {i for i, _ in needed}
-        live = get_live_listings(args.cache_dir, scope, needed_ids, fresh=args.fresh)
-        live_boards, unavailable, market_down = live.boards, live.failed, live.down
-        if live.failed:
-            adv.log(f"Universalis {'is unavailable' if live.down else 'failed for some items'} "
-                    f"({live.last_error}); {len(live.failed)} items left unpriced")
+        live, region_boards, region_unavailable = rule_boards(
+            args.cache_dir, scope, needed, set(inv.retainers), region=args.region, fresh=args.fresh)
+        live_boards, market_down = live.boards, live.down
+        unavailable = live.failed | region_unavailable
 
-        # The rule's cross-world exception: thin boards are checked against region-wide sales.
-        own = set(inv.retainers)
-        thin_ids = {iid for iid, hq in needed
-                    if iid in live_boards and len(competitor_prices(live_boards[iid], hq, own)[0]) <= 1}
-        if thin_ids:
-            region = args.region or resolve_region(args.cache_dir, scope)
-            if region is None:
-                adv.log(f"no region found for {scope}; {len(thin_ids)} thin-board items left unpriced")
-                region_unavailable = set(thin_ids)
-                region_boards = {}
-            else:
-                cross = get_live_listings(args.cache_dir, region, thin_ids, fresh=args.fresh, listings=0)
-                region_boards, region_unavailable = cross.boards, cross.failed
-                if cross.failed:
-                    adv.log(f"cross-world check on {region} failed ({cross.last_error}); "
-                            f"{len(cross.failed)} thin-board items left unpriced")
-            unavailable |= region_unavailable
-
+    proof = proof or adv.proof_for(inv, data, args.cache_dir, marketable, refresh=args.refresh_static)
     res = analyse_market(
         inv, data, live_boards, marketable,
         rules=rules,
@@ -748,6 +775,7 @@ def run_market(argv: list[str]) -> int:
         gear=gear,
         empty_price=args.empty_price,
         allow_split=args.allow_split,
+        proof=proof,
         slots_override=args.slots,
         unavailable=unavailable,
         market_down=market_down,

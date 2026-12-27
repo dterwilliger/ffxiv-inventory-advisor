@@ -17,3 +17,5 @@ These records capture the core design and game-fact decisions for the plugin and
 | [plugin-runs-packed-advisor](2026-12-25-plugin-runs-packed-advisor.md) | The plugin may start its packed read-only advisor on a press and writes `advisor.cmd` |
 | [one-keep-decision](2026-12-26-one-keep-decision.md) | What bagmess or a keep rule keeps is never offered for sale |
 | [refresh-priority](2026-12-26-refresh-priority.md) | A refresh starts at low priority, so the game comes first, and is raised to normal after 3 seconds |
+| [every-stack-gets-a-line](2026-12-26-every-stack-gets-a-line.md) | Each held stack says in a few words whether it can go; safe needs proof |
+| [window-of-places](2026-12-26-window-of-places.md) | The window shows where space is short and what can leave, not a To do list |

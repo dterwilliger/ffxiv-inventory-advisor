@@ -6,8 +6,19 @@ from advisor import conftest  # noqa: F401  (keep first, see conftest.py)
 import json
 from pathlib import Path
 
+import pytest
+
 from advisor import advisor as adv
 from advisor import market
+
+
+@pytest.fixture
+def no_gear_sheets(monkeypatch):
+    """The mini sheets hold no gear, and market would download the gear sheets."""
+    def refuse(name: str):
+        raise RuntimeError(f"offline: {name}")
+
+    monkeypatch.setattr(adv, "fetch_sheet_text", refuse)
 
 
 def _write_csv(path: Path, header: list[str], rows: list[list[object]]) -> None:
@@ -42,6 +53,8 @@ def _make_mini_sheets(csv_dir: Path) -> None:
                 "Ingredient[0]", "AmountIngredient[0]", "SecretRecipeBook", "Quest"],
                [[1, 1, 30, 303, 1, 300, 1, 0, 0]])
     _write_csv(csv_dir / "RecipeNotebookList.csv", ["#", "Recipe[0]"], [[0, 1]])
+    for sheet, column in (("Quest", "#"), ("BuddyItem", "Item"), ("RacingChocoboItem", "Item")):
+        _write_csv(csv_dir / f"{sheet}.csv", [column], [])
 
 
 def test_rule_price_hq_split_own_retainer_troll_and_vendor_floor():
@@ -97,7 +110,7 @@ def test_analyse_market_reprice_and_99_cap(tmp_path: Path):
             "1": {
                 "name": "Kitaret",
                 "items": [
-                    {"container": "RetainerMarket", "slot": 0, "itemId": 300, "quantity": 10, "hq": False},
+                    {"container": "RetainerMarket", "slot": 0, "itemId": 300, "quantity": 10, "hq": False, "price": 900},
                     {"container": "RetainerPage1", "slot": 0, "itemId": 301, "quantity": 5, "hq": False},
                 ],
             },
@@ -138,6 +151,7 @@ def test_analyse_market_reprice_and_99_cap(tmp_path: Path):
     assert res["candidates"][0]["onFreeRetainer"] is True
 
 
+@pytest.mark.usefixtures("no_gear_sheets")
 def test_cli_market_offline(tmp_path: Path, capsys):
     _make_mini_sheets(tmp_path / "csv")
     state = {
@@ -166,6 +180,7 @@ def test_cli_market_offline(tmp_path: Path, capsys):
     assert "Mythril Sand" in capsys.readouterr().out
 
 
+@pytest.mark.usefixtures("no_gear_sheets")
 def test_cli_market_leaves_out_kept_items_without_being_told_the_file(tmp_path: Path, monkeypatch, capsys):
     """TOF-30: market reads the same keep file as cleanup and bagmess by default."""
     _make_mini_sheets(tmp_path / "csv")
@@ -399,8 +414,8 @@ def test_failed_cross_world_check_leaves_listing_unpriced(tmp_path: Path):
         "character": {"name": "Fixture Character", "world": "Adamantoise", "contentId": "0"},
         "inventory": [],
         "retainers": {"1": {"name": "Kitaret", "items": [
-            {"container": "RetainerMarket", "slot": 0, "itemId": 300, "quantity": 10, "hq": False},
-            {"container": "RetainerMarket", "slot": 1, "itemId": 301, "quantity": 1, "hq": False}]}},
+            {"container": "RetainerMarket", "slot": 0, "itemId": 300, "quantity": 10, "hq": False, "price": 29_998},
+            {"container": "RetainerMarket", "slot": 1, "itemId": 301, "quantity": 1, "hq": False, "price": 70_000}]}},
         "completedRecipes": [1],
         "jobLevels": {"BSM": 50},
     }
@@ -495,6 +510,7 @@ def test_cli_market_checks_thin_boards_across_the_region(tmp_path: Path, monkeyp
     assert "cross-world exception" in capsys.readouterr().out
 
 
+@pytest.mark.usefixtures("no_gear_sheets")
 def test_market_warns_when_saddlebag_not_read_and_not_when_read_empty(tmp_path: Path, capsys):
     """market scans the saddlebag for listing candidates, so unread dumps must warn and read-empty must not."""
     _make_mini_sheets(tmp_path / "csv")

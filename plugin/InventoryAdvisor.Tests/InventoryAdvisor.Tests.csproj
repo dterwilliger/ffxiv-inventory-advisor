@@ -24,6 +24,8 @@
     <Compile Include="..\InventoryAdvisor\Models.cs" />
     <Compile Include="..\InventoryAdvisor\TodoItemChoices.cs" />
     <Compile Include="..\InventoryAdvisor\VerdictReader.cs" />
+    <Compile Include="..\InventoryAdvisor\HoverLine.cs" />
+    <Compile Include="..\InventoryAdvisor\Places.cs" />
     <Compile Include="..\InventoryAdvisor\RetainerStatusText.cs" />
     <Compile Include="..\InventoryAdvisor\RetainerMoves.cs" />
     <Compile Include="..\InventoryAdvisor\TransientOpens.cs" />

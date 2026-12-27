@@ -246,18 +246,18 @@ internal sealed class AdvisorRefreshRunner : IDisposable
         bool processorBusy = false)
     {
         if (cancelled)
-            return (RefreshPhase.Failed, RefreshFailureKind.Cancelled, "Refresh stopped because the plugin unloaded.", false);
+            return (RefreshPhase.Failed, RefreshFailureKind.Cancelled, "Stopped: the plugin unloaded.", false);
 
         if (timedOut && processorBusy)
-            return (RefreshPhase.Failed, RefreshFailureKind.TimedOut, "Refresh stopped: your PC is too busy. Close other heavy programs, then try again.", false);
+            return (RefreshPhase.Failed, RefreshFailureKind.TimedOut, "PC too busy. Close heavy programs, then try again.", false);
 
         if (timedOut)
-            return (RefreshPhase.Failed, RefreshFailureKind.TimedOut, "Refresh took too long and was stopped. Try again, or untick Look up market prices.", false);
+            return (RefreshPhase.Failed, RefreshFailureKind.TimedOut, "Took too long. Try again, or untick Market prices.", false);
 
         var combined = $"{stderr}\n{stdout}";
 
         if (exitCode != 0 && ContainsAny(combined, "answer not saved"))
-            return (RefreshPhase.Failed, RefreshFailureKind.Failed, "Could not save your answer. Refresh advice and try again.", false);
+            return (RefreshPhase.Failed, RefreshFailureKind.Failed, "Answer not saved. Refresh, then try again.", false);
 
         if (exitCode == 0)
         {
@@ -268,20 +268,17 @@ internal sealed class AdvisorRefreshRunner : IDisposable
             var gearLeftOut = ContainsAny(combined, "gear is left out of verdicts.json");
 
             if (marketFailed && gearLeftOut)
-                return (RefreshPhase.Succeeded, RefreshFailureKind.None, "Advice refreshed without market prices or gear (could not reach the internet).", true);
+                return (RefreshPhase.Succeeded, RefreshFailureKind.None, "Refreshed without prices or gear.", true);
             if (cachedFallback && marketFailed)
-                return (RefreshPhase.Succeeded, RefreshFailureKind.None, "Advice refreshed with cached game data and no market prices (could not reach the internet).", true);
+                return (RefreshPhase.Succeeded, RefreshFailureKind.None, "Refreshed offline, without prices.", true);
             if (cachedFallback)
-                return (RefreshPhase.Succeeded, RefreshFailureKind.None, "Advice refreshed using cached game data (could not reach the internet to check for patch updates).", true);
+                return (RefreshPhase.Succeeded, RefreshFailureKind.None, "Refreshed offline.", true);
             if (marketFailed)
-                return (RefreshPhase.Succeeded, RefreshFailureKind.None, "Advice refreshed, but market prices could not be fetched (offline or Universalis unavailable).", true);
+                return (RefreshPhase.Succeeded, RefreshFailureKind.None, "Refreshed without prices.", true);
             if (gearLeftOut)
-                return (RefreshPhase.Succeeded, RefreshFailureKind.None, "Advice refreshed for materials, but gear advice was left out (see dalamud.log).", true);
+                return (RefreshPhase.Succeeded, RefreshFailureKind.None, "Refreshed without gear. See dalamud.log.", true);
 
-            var msg = lookUpMarketPrices
-                ? "Advice refreshed."
-                : "Advice refreshed (market prices off).";
-            return (RefreshPhase.Succeeded, RefreshFailureKind.None, msg, false);
+            return (RefreshPhase.Succeeded, RefreshFailureKind.None, "Refreshed.", false);
         }
 
         if (ContainsAny(combined,
@@ -290,7 +287,7 @@ internal sealed class AdvisorRefreshRunner : IDisposable
             "Unterminated string",
             "Extra data: line"))
         {
-            return (RefreshPhase.Failed, RefreshFailureKind.NoData, "No saved item data was ready to read. Log in to a character, open your storage, and try again.", false);
+            return (RefreshPhase.Failed, RefreshFailureKind.NoData, "No saved items yet. Open your storage, then try again.", false);
         }
 
         if (ContainsAny(combined,
@@ -304,22 +301,17 @@ internal sealed class AdvisorRefreshRunner : IDisposable
             "Remote end closed connection",
             "timed out"))
         {
-            return (RefreshPhase.Failed, RefreshFailureKind.NoInternet, "Could not reach the internet to download game data. Check your connection and try again.", false);
+            return (RefreshPhase.Failed, RefreshFailureKind.NoInternet, "No internet. Try again.", false);
         }
 
-        return (RefreshPhase.Failed, RefreshFailureKind.Failed, $"Refresh failed (exit code {exitCode}). See dalamud.log for details.", false);
+        return (RefreshPhase.Failed, RefreshFailureKind.Failed, $"Refresh failed (exit code {exitCode}). See dalamud.log.", false);
     }
 
-    internal static string? FormatVersionMismatch(string? adviceVersion, string pluginVersion)
-    {
-        if (string.IsNullOrWhiteSpace(pluginVersion))
-            return null;
-        if (string.IsNullOrWhiteSpace(adviceVersion))
-            return $"This advice was made by an older advisor (this plugin is {pluginVersion}). Press Refresh advice to update it.";
-        if (!string.Equals(adviceVersion.Trim(), pluginVersion.Trim(), StringComparison.OrdinalIgnoreCase))
-            return $"This advice was made by advisor {adviceVersion.Trim()} (this plugin is {pluginVersion.Trim()}). Press Refresh advice to update it.";
-        return null;
-    }
+    internal static string? FormatVersionMismatch(string? adviceVersion, string pluginVersion) =>
+        string.IsNullOrWhiteSpace(pluginVersion)
+        || string.Equals(adviceVersion?.Trim(), pluginVersion.Trim(), StringComparison.OrdinalIgnoreCase)
+            ? null
+            : "Out of date. Refresh.";
 
     private RefreshSnapshot Execute(
         string statePath,
@@ -334,7 +326,7 @@ internal sealed class AdvisorRefreshRunner : IDisposable
                 $"Packed advisor missing: python='{this.pythonExePath}' (exists={File.Exists(this.pythonExePath)}), advisor='{this.advisorScriptPath}' (exists={File.Exists(this.advisorScriptPath)})");
             return this.CompleteWithFailure(
                 RefreshFailureKind.MissingRuntime,
-                "The packed advisor files were not found in this plugin folder. Reinstall Inventory Advisor to restore them.",
+                "Advisor files missing. Reinstall Inventory Advisor.",
                 onFinished);
         }
 
@@ -343,7 +335,7 @@ internal sealed class AdvisorRefreshRunner : IDisposable
             this.logWarning?.Invoke($"Refresh skipped: state.json not found at {statePath}");
             return this.CompleteWithFailure(
                 RefreshFailureKind.NoData,
-                "No saved item data yet. Log in to a character and try again.",
+                "No saved items yet. Log in, then try again.",
                 onFinished);
         }
 
@@ -356,7 +348,7 @@ internal sealed class AdvisorRefreshRunner : IDisposable
             lock (this.gate)
             {
                 if (this.disposed)
-                    return this.CompleteWithFailure(RefreshFailureKind.Cancelled, "Refresh stopped because the plugin unloaded.", onFinished);
+                    return this.CompleteWithFailure(RefreshFailureKind.Cancelled, "Stopped: the plugin unloaded.", onFinished);
             }
 
             var psi = BuildStartInfo(
@@ -369,7 +361,7 @@ internal sealed class AdvisorRefreshRunner : IDisposable
 
             process = new Process { StartInfo = psi };
             if (!process.Start())
-                return this.CompleteWithFailure(RefreshFailureKind.Failed, "Could not start the packed advisor. See dalamud.log for details.", onFinished);
+                return this.CompleteWithFailure(RefreshFailureKind.Failed, "Could not start. See dalamud.log.", onFinished);
 
             // Register the started process under gate; if Dispose ran while Start() was in flight, kill it now.
             var disposedDuringStart = false;
@@ -393,7 +385,7 @@ internal sealed class AdvisorRefreshRunner : IDisposable
             {
                 TryKillProcessTree(process);
                 try { process.WaitForExit(2000); } catch { }
-                return this.CompleteWithFailure(RefreshFailureKind.Cancelled, "Refresh stopped because the plugin unloaded.", onFinished);
+                return this.CompleteWithFailure(RefreshFailureKind.Cancelled, "Stopped: the plugin unloaded.", onFinished);
             }
 
             TrySetPriority(process, ProcessPriorityClass.BelowNormal);
@@ -475,7 +467,7 @@ internal sealed class AdvisorRefreshRunner : IDisposable
                 this.activeProcess = null;
             return this.CompleteWithFailure(
                 RefreshFailureKind.Failed,
-                "Could not run the packed advisor. See dalamud.log for details.",
+                "Could not run. See dalamud.log.",
                 onFinished);
         }
         finally

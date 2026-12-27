@@ -1075,6 +1075,10 @@ def _verdicts_with_gear(sheets, tmp_path, monkeypatch, **change):
     """advisor verdicts over the synthetic fixture plus a little gear: (exit code, verdicts.json)."""
     from advisor import test_advisor as ta
     ta.write_mini_sheets(tmp_path / "cache" / "csv")
+    with open(tmp_path / "cache" / "csv" / "Item.csv", "a", encoding="utf-8", newline="") as f:
+        # The game has one Item sheet: the materials' reader knows the gear pieces too.
+        csv.writer(f).writerows([i, n.lower(), n.lower(), "", n, 999, 0, 10, 1, 50, 0, 0, False, False, False, False, 3]
+                                for i, n in ((100, "Old Helm"), (101, "New Helm")))
     monkeypatch.setattr(adv, "fetch_sheet_text", lambda name: (_ for _ in ()).throw(RuntimeError(f"offline: {name}")))
     state = json.loads(ta.FIXTURE.read_text(encoding="utf-8"))
     state["jobLevels"] = {"GLA": 50, "PLD": 50, "ARM": 35}
@@ -1097,16 +1101,18 @@ def _verdicts_with_gear(sheets, tmp_path, monkeypatch, **change):
 def test_verdicts_export_carries_gear_beside_materials(sheets, tmp_path, monkeypatch):
     """Hovering gear shows bagmess's advice, and a spare never hides the kept copy."""
     monkeypatch.setattr(bm, "ensure_gear_sheets", lambda *a, **k: sheets)
+    (tmp_path / "g.json").write_text('{"yes": [], "no": [100, 101]}', encoding="utf-8")   # both looks answered
     rc, verdicts = _verdicts_with_gear(sheets, tmp_path, monkeypatch)
     assert rc == 0
     assert verdicts["100:nq"] == {"itemId": 100, "hq": False, "name": "Old Helm", "action": "EXPERT",
-                                  "summary": "EXPERT: green: 250 seals", "marketMin": None,
-                                  "quantity": 1, "where": ["Bags"], "askLook": False}
+                                  "summary": "Hand in for seals: green: 250 seals", "marketMin": None, "askPrice": None,
+                                  "quantity": 1, "where": ["Bags"], "askLook": False, "line": "Safe to remove: no job needs it", "remove": "safe",
+                                  "stacks": [{"container": "Inventory3", "slot": 1, "amount": 1, "decision": "safe"}]}
     assert verdicts["101:nq"]["quantity"] == 2
     assert verdicts["101:nq"]["where"] == ["Armoury Head", "Bags"]
     assert verdicts["101:nq"]["action"] == "KEEP"
-    assert verdicts["101:nq"]["summary"] == ("2 copies differ. KEEP 1 (Armoury Head): best for PLD 50"
-                                             " | DESYNTH 1 (Bags): as ARM")
+    assert verdicts["101:nq"]["summary"] == ("2 copies differ. Keep 1 (Armoury Head): best for PLD 50"
+                                             " | Desynthesize 1 (Bags): as ARM")
     assert verdicts["5540:nq"]["name"] == "Obsidian" and verdicts["5540:nq"]["action"] == "LIST"
 
 
@@ -1117,8 +1123,8 @@ def test_hover_line_keeps_a_stored_copy_beside_its_carried_spare():
     v, _ = run([piece(0, 1, "Armoire"), piece(1, 1, "Inventory1"), piece(9, 9)], data, {"PLD": 55})
     entry = bm.hover_entries(list(v.values()), data, None)["1:nq"]
     assert entry["action"] == bm.STORED
-    assert entry["summary"] == ("2 copies differ. STORED 1 (Armoire): stays in the armoire"
-                                " | EXPERT 1 (Bags): green: 500 seals")
+    assert entry["summary"] == ("2 copies differ. Leave in storage 1 (Armoire): stays in the armoire"
+                                " | Hand in for seals 1 (Bags): green: 500 seals")
 
 
 @pytest.mark.parametrize("change, missing", [({"errors": ["gearsets"]}, "gear sets"),
@@ -1131,7 +1137,7 @@ def test_verdicts_export_will_not_advise_disposal_on_a_failed_keep_check(sheets,
     rc, verdicts = _verdicts_with_gear(sheets, tmp_path, monkeypatch, **change)
     assert rc == 0
     assert verdicts["100:nq"]["action"] == "ASK"
-    assert verdicts["100:nq"]["summary"].startswith(f"NOT CHECKED ({missing}), do not get rid of it yet. ")
+    assert verdicts["100:nq"]["summary"].startswith(f"Not checked ({missing}), do not get rid of it yet. ")
 
 
 @pytest.mark.parametrize("command", [["verdicts", "--out"], ["cleanup", "--verdicts"]])
@@ -1214,7 +1220,7 @@ def test_synced_look_only_applies_without_local_or_explicit_answers(sheets, tmp_
         return json.loads(dest.read_text())["verdicts"]["100:nq"]["action"]
 
     assert helm() == "DRESSER"
-    assert helm("--answers", str(local)) == "EXPERT"
+    assert helm("--answers", str(local)) == "ASK"   # its look not asked yet
     bm.save_answers(local, {"yes": set(), "no": {100}})
     assert helm() == "EXPERT"
 
@@ -1249,20 +1255,20 @@ def test_hover_entries_use_plain_words_while_cli_keeps_command_hints():
     entries = bm.hover_entries(verdict_list, data, None)
     assert entries["1:nq"]["action"] == bm.ASK
     assert entries["1:nq"]["summary"] == (
-        "ASK: nobody buys it: choose in Inventory Advisor "
+        "Your call: nobody buys it: choose in Inventory Advisor "
         "(Yes recommends the glamour dresser, No recommends discarding, or Keep)"
     )
     assert entries["2:nq"]["action"] == bm.KEEP
-    assert entries["2:nq"]["summary"] == "KEEP: You chose to keep this item."
+    assert entries["2:nq"]["summary"] == "Keep: You chose to keep this item."
     assert entries["3:nq"]["action"] == bm.ASK
     assert entries["3:nq"]["summary"] == (
-        "ASK: armoire not read: use the armoire at an inn once, then press Refresh advice"
+        "Your call: armoire not read: use the armoire at an inn once, then press Refresh"
     )
     assert entries["4:nq"]["action"] == bm.KEEP
-    assert entries["4:nq"]["summary"] == "KEEP: You chose to keep this item; convert to materia (100% spiritbond)"
+    assert entries["4:nq"]["summary"] == "Keep: You chose to keep this item; convert to materia (100% spiritbond)"
     assert entries["5:nq"]["summary"] == (
-        "2 copies differ. KEEP 1 (Equipped): wearing it | "
-        "ASK 1 (Bags): nobody buys it: choose in Inventory Advisor "
+        "2 copies differ. Keep 1 (Equipped): wearing it | "
+        "Your call 1 (Bags): nobody buys it: choose in Inventory Advisor "
         "(Yes recommends the glamour dresser, No recommends discarding, or Keep)"
     )
     for entry in entries.values():
@@ -1322,14 +1328,14 @@ def test_verdicts_export_writes_plain_words_for_ask_kept_and_unread_armoire_gear
     ])
     assert rc == 0
     verdicts = json.loads(out.read_text(encoding="utf-8"))["verdicts"]
-    assert verdicts["100:nq"]["summary"] == "KEEP: You chose to keep this item."
+    assert verdicts["100:nq"]["summary"] == "Keep: You chose to keep this item."
     assert verdicts["100:nq"]["askLook"] is False
     assert verdicts["102:nq"]["summary"] == (
-        "ASK: armoire not read: use the armoire at an inn once, then press Refresh advice"
+        "Your call: armoire not read: use the armoire at an inn once, then press Refresh"
     )
     assert verdicts["102:nq"]["askLook"] is False
     assert verdicts["103:nq"]["summary"] == (
-        "ASK: nobody buys it: choose in Inventory Advisor "
+        "Your call: nobody buys it: choose in Inventory Advisor "
         "(Yes recommends the glamour dresser, No recommends discarding, or Keep)"
     )
     assert verdicts["103:nq"]["askLook"] is True
@@ -1379,7 +1385,7 @@ def test_hover_entries_mark_ask_look_for_every_look_question_and_outfit():
     assert "choose in Inventory Advisor" in entries["2:nq"]["summary"]
     assert entries["3:nq"]["action"] == bm.OUTFIT and entries["3:nq"]["askLook"] is True
     assert entries["4:nq"]["action"] == bm.KEEP and entries["4:nq"]["askLook"] is True
-    assert "OUTFIT 1 (Bags):" in entries["4:nq"]["summary"]
+    assert "Save for an outfit 1 (Bags):" in entries["4:nq"]["summary"]
     assert entries["5:nq"]["action"] == bm.ASK and entries["5:nq"]["askLook"] is False
     assert entries["6:nq"]["action"] == bm.EXPERT and entries["6:nq"]["askLook"] is False
     assert entries["7:nq"]["action"] == "DISCARD" and entries["7:nq"]["askLook"] is False
@@ -1389,7 +1395,7 @@ def test_hover_entries_mark_ask_look_for_every_look_question_and_outfit():
 
     unchecked_entries = bm.hover_entries(verdict_list, data, None, unchecked=["gear sets"])
     assert unchecked_entries["6:nq"]["action"] == bm.ASK
-    assert unchecked_entries["6:nq"]["summary"].startswith("NOT CHECKED (gear sets), do not get rid of it yet.")
+    assert unchecked_entries["6:nq"]["summary"].startswith("Not checked (gear sets), do not get rid of it yet.")
     assert unchecked_entries["6:nq"]["askLook"] is False
 
     v_refused, _ = run(ps, data, {"PLD": 55}, gearsets=gearsets, answers={"yes": {8}, "no": {3, 7}}, armoire_read=False)

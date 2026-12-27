@@ -271,12 +271,12 @@ public sealed class PluginConfig
     public bool ShowHoverVerdicts { get; set; } = true;
 
     /// <summary>
-    /// Whether pressing Refresh advice looks up market prices on Universalis.
+    /// Whether pressing Refresh looks up market prices on Universalis.
     /// On by default; when off, the packed advisor runs with --no-market.
     /// </summary>
     public bool LookUpMarketPrices { get; set; } = true;
 
-    /// <summary>True once the status window has opened automatically on first install.</summary>
+    /// <summary>True once the window has opened automatically on first install.</summary>
     public bool WelcomeWindowShown { get; set; }
 }
 
@@ -290,6 +290,10 @@ public sealed class VerdictsFile
     public Dictionary<string, VerdictEntry>? Verdicts { get; set; }
     /// <summary>Content id of the character the advice is for; absent in files from older advisors.</summary>
     public string? CharacterContentId { get; set; }
+    /// <summary>Keys of held items the advisor says nothing about on purpose. Null in files from older advisors.</summary>
+    public HashSet<string>? Silent { get; set; }
+    /// <summary>Crafting log recipes that can be made from what is held. Null in files from older advisors.</summary>
+    public List<ReadyRecipe>? Recipes { get; set; }
 }
 
 public sealed class VerdictEntry
@@ -304,6 +308,50 @@ public sealed class VerdictEntry
     public ulong? MarketMin { get; set; }
     /// <summary>Null in files from older advisors, which fall back to Action.</summary>
     public bool? AskLook { get; set; }
+    /// <summary>The few words the hover shows. Null in files from older advisors, which fall back to Summary.</summary>
+    public string? Line { get; set; }
+    /// <summary>The item's decision: safe, move, ask or keep.</summary>
+    public string? Remove { get; set; }
+    /// <summary>One per held copy. Null in files from older advisors, which mark nothing safe.</summary>
+    public List<VerdictStack>? Stacks { get; set; }
+    /// <summary>The proof covers the item itself, so any stack of it is safe, moved or not.</summary>
+    public bool AnyCopy { get; set; }
+}
+
+public sealed class VerdictStack
+{
+    public string Container { get; set; } = string.Empty;
+    public int Slot { get; set; }
+    public int Amount { get; set; }
+    public string Decision { get; set; } = string.Empty;
+    public string? Retainer { get; set; }
+    /// <summary>Where the game shows it, such as "tab 2, 14"; absent when no order is saved.</summary>
+    public string? At { get; set; }
+    /// <summary>For a move: the place that takes it.</summary>
+    public string? To { get; set; }
+    /// <summary>This copy's own reason, only where the copies differ.</summary>
+    public string? Line { get; set; }
+}
+
+public sealed class ReadyRecipe
+{
+    public uint RecipeId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string Job { get; set; } = string.Empty;
+    public int Level { get; set; }
+    public List<RecipeNeed> Needs { get; set; } = new();
+    /// <summary>The minimum no saved gearset for the job meets; empty when one does or none is saved.</summary>
+    public string TooLow { get; set; } = string.Empty;
+}
+
+public sealed class RecipeNeed
+{
+    public string Item { get; set; } = string.Empty;
+    public int Quantity { get; set; }
+    /// <summary>The place to fetch it from, when the bags are short.</summary>
+    public string? From { get; set; }
+    /// <summary>It is crafted on the way.</summary>
+    public bool Make { get; set; }
 }
 
 public sealed record LookAnswers(List<uint> Yes, List<uint> No)

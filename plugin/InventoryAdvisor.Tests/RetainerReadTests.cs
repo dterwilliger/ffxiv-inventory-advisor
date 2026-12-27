@@ -93,15 +93,9 @@ public sealed class RetainerReadTests
         Assert.False(session.Observe(occupiedSummoningBell: false, retainerListVisible: false, T0.AddMinutes(2)).IsRetainerOpen);
         Assert.False(session.Observe(occupiedSummoningBell: false, retainerListVisible: false, T0.AddHours(1)).IsRetainerOpen);
 
-        var roster = new RetainerRoster(
-            Count: 1,
-            Read: [new SavedRetainerInfo("Kitaret", ParseUtc(retainers["1001"].SeenAt))],
-            ToOpen: [],
-            Unlisted: false);
-        var (_, atTwoMin) = RetainerStatusText.FormatLine(roster, [], readAt.AddMinutes(2));
-        var (_, atOneHour) = RetainerStatusText.FormatLine(roster, [], readAt.AddHours(1));
-        Assert.Equal("all 1 read: Kitaret (2m ago)", atTwoMin);
-        Assert.Equal("all 1 read: Kitaret (1h ago)", atOneHour);
+        var row = Assert.Single(Places.Retainers(1, [new KnownRetainer("Kitaret", [], ParseUtc(retainers["1001"].SeenAt))]));
+        Assert.Equal("2m ago", RetainerStatusText.FormatAge(row.ReadAtUtc, readAt.AddMinutes(2)));
+        Assert.Equal("1h ago", RetainerStatusText.FormatAge(row.ReadAtUtc, readAt.AddHours(1)));
     }
 
     [Fact]

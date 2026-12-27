@@ -36,11 +36,13 @@ REQUIRED_ADVISOR_FILES = (
     "advisor/bagmess.py",
     "advisor/batch.py",
     "advisor/coffers.py",
+    "advisor/decision.py",
     "advisor/layout.json",
     "advisor/layout.py",
     "advisor/market.py",
     "advisor/shops.py",
     "advisor/ventures.py",
+    "advisor/window.py",
     "tools/itemodr_parse.py",
     "tools/itemfdr_parse.py",
 )
@@ -148,6 +150,8 @@ def build_synthetic_fixture(root: Path) -> tuple[Path, Path, Path]:
             [61, "Miscellany", 3, 1],
         ],
     )
+    for sheet, column in (("Quest", "#"), ("BuddyItem", "Item"), ("RacingChocoboItem", "Item")):
+        _write_csv(csv_dir / f"{sheet}.csv", [column], [])   # what a quest or a chocobo takes: nothing here
     _write_csv(
         csv_dir / "ItemSortCategory.csv",
         ["#", "Param"],

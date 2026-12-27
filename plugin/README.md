@@ -3,7 +3,7 @@
 Refs #4. A minimal Dalamud plugin that dumps the local character's crafting-log completion,
 other unlock state, and every inventory container to a JSON file while the game is running.
 It exists so the rest of this repo can read game state from a file instead of
-from the game process. Its only UI is the [status window](#status-window) and the hover advice line.
+from the game process. Its UI is the [window](#status-window), the hover advice line and chat lines.
 
 Status: **builds clean against Dalamud 15.0.3.5 (API level 15).** Versions 0.1.0.0, 0.2.0.0 (job levels, gearsets, current class/level), 0.3.0.0 (automation triggers), 0.4.0.0 (armoire and glamour dresser), 0.5.0.0 (the game's Recommended Gear picks), 0.6.0.0 (filled outfit slots), 0.7.0.0 (the `progress` section), and 0.8.0.0 (`unlockItems`) all ran in-game. Version 0.9.0.0 (#42) only keeps an
 armoire read that covers the whole armoire and marks it `complete`. Version 0.9.1.0 keeps a retainer's
@@ -25,7 +25,7 @@ from the same `verdicts.json`. Version 0.13.1.0 makes `command.txt` refuse chat 
 ([which ones](#automation-triggers-use-an-object-run-a-text-command-0300-opt-in-since-01100)). Version 0.14.0.0 packs the
 advisor and embeddable Python 3.13 into the plugin zip, adds the in-game **Refresh advice** button, `/invadvisor refresh`,
 the **Look up market prices** toggle, the first-install three-step window, version-mismatch notices, and `advisor.cmd` in
-the config folder. The window also includes the **To do** list and answer buttons.
+the config folder. The window also lists what is held, with answer buttons.
 
 ## What it writes
 
@@ -77,20 +77,33 @@ while logged out or on the title screen (`IClientState.IsLoggedIn` false or no l
 ## Status window
 
 `/invadvisor open` (or **Open** and **Settings**, the cog, on Inventory Advisor in `/xlplugins`) opens the same window, and `/invadvisor close` closes it. On a first install
-(when neither `config.json` nor `state.json` exists yet), the window opens automatically once and shows three
-getting-started steps (open your storage, press **Refresh advice**, hover an item). It shows **Refresh advice** (saves `state.json`, then runs the packed
-`python.exe` with `verdicts` off-thread, hidden, one at a time, with a 180-second timeout, and stopped
-when the plugin unloads; it runs at low priority and is raised to normal after 3 seconds, so a PC whose processor is
-fully in use still finishes it ([why](../decisions/2026-12-26-refresh-priority.md))), progress and plain result/error messages, how many items were last saved and when, whether
-`verdicts.json` is loaded, missing, unreadable or made by another advisor version, and whether the saddlebag (since
-login), each retainer (with when it was last read), the armoire (a complete read) and the glamour dresser have been read. Retainers not opened yet
-are named once the game has loaded the retainer list (after using a summoning bell). Its settings are **Show advice**
-(the same as `/invadvisor verdicts on|off`) and **Look up market prices** (on by default; passes `--no-market` when off),
-with a plain note explaining what goes online on a press. Nothing runs or goes online without a press, and Refresh never
-writes a trigger file or sends game input. Advice marked for another character is neither shown on hover nor counted as
-current.
+(when neither `config.json` nor `state.json` exists yet), the window opens automatically once.
 
-**To do** groups the same cached `verdicts.json` entries by action, independently of the hover toggle. It shows `quantity` and `where` when available. The item sheet's equip slot selects `bagmess` for gear or `cleanup` for materials. The buttons run `keep ID` or `unkeep ID` under that command, or `bagmess glamour yes|no|forget ID` for gear marked `askLook` in `verdicts.json` (any entry whose text asks the look question, including multi-copy entries under `KEEP`, and `OUTFIT` gear; older files without `askLook` fall back to `ASK` and `OUTFIT`) and already-answered gear. A press saves a new snapshot, then one advisor run (`verdicts --answer ...`) saves the answer and refreshes under the same single-flight reservation, with the current market setting; the plugin then saves the snapshot again so it carries the answer. No answer acts on the game.
+At the top, **Refresh** saves `state.json`, then runs the packed `python.exe` with `verdicts` off-thread, hidden, one
+at a time, with a 180-second timeout, and stopped when the plugin unloads; it runs at low priority and is raised to
+normal after 3 seconds, so a PC whose processor is fully in use still finishes it
+([why](../decisions/2026-12-26-refresh-priority.md)). The age of the advice stands beside it, and of the results only a
+warning or failure is written out.
+
+Under it is one row per place: Bags, Saddlebag, each retainer, then an armoury kind with 3 or fewer free slots, and the
+armoire or glamour dresser only when never opened or not for a week. A row shows its free slots and safe stacks, or how
+many can move when nothing there is safe; free slots are amber at the chat warning's line. Opened, it lists the safe
+stacks with their position and **Keep**, then **To move**. Counts compare the live containers with `verdicts.json`'s
+`stacks`: a retainer that is not open is counted as last read, a stack that moved stays safe only where the entry has
+`anyCopy`, and pointing at an item shows its reason.
+
+Below are **Find an item**, **Your call** (what waits on an answer), **Recipes ready** and **Settings**: **Show advice
+on hover** (the same as `/invadvisor verdicts on|off`) and **Market prices** (on by default; passes `--no-market` when
+off). Nothing runs or goes online without a press, and Refresh never writes a trigger file or sends game input. Advice
+marked for another character is neither shown on hover nor counted.
+
+One chat line speaks when free bag slots fall to 2 per retainer (never fewer than 4), and again only after the bags
+were above that. `/invadvisor refresh` prints the free bag slots and safe stacks when it finishes.
+
+The hover draws the entry's `line` (`summary` for files from an older advisor), with the advice's age once it is over a
+day old. An item carried in bags, armoury or equipped with no entry and no place in `silent` reads `New: press Refresh`.
+
+The window's buttons answer for an item. The item sheet's equip slot selects `bagmess` for gear or `cleanup` for materials. The buttons run `keep ID` or `unkeep ID` under that command, or `bagmess glamour yes|no|forget ID` for gear marked `askLook` in `verdicts.json` (any entry whose text asks the look question, including multi-copy entries under `KEEP`, and `OUTFIT` gear; older files without `askLook` fall back to `ASK` and `OUTFIT`) and already-answered gear. A press saves a new snapshot, then one advisor run (`verdicts --answer ...`) saves the answer and refreshes under the same single-flight reservation, with the current market setting; the plugin then saves the snapshot again so it carries the answer. No answer acts on the game.
 
 Each `state.json` includes `keep` (item IDs) and `glamour` (`yes` and `no` ID arrays) from the advisor's local files, plus `keepKinds` and `keepAmounts` when `keep.json` has `kinds` or `amounts`. These are copies for [synced reports](../advisor/SCRIPTING.md#verdictsjson-output), not another place to edit answers.
 
@@ -99,9 +112,12 @@ Each `state.json` includes `keep` (item IDs) and `glamour` (`yes` and `no` ID ar
 `/logdump`, the command's name before 0.12.0.0, does the same.
 
 Forces an immediate write and prints one chat line, e.g.
-`[Inventory Advisor] Wrote state.json: 812 items, 2410 recipes, 611 gathered, 402 fish, 118 mounts, 240 minions, 310 orchestrion, 12 master books, 31 job levels, 18 gearsets, 2 retainers.`
+`[Inventory Advisor] Items saved.`
 
-`/invadvisor open` opens the status window and `/invadvisor close` closes it. Both work at any time, logged in or not, and write nothing.
+`dalamud.log` has the counts, e.g.
+`... state.json: 812 items, 2410 recipes, 611 gathered, 402 fish, 118 mounts, 240 minions, 310 orchestrion, 12 master books, 31 job levels, 18 gearsets, 2 retainers, ...`
+
+`/invadvisor open` opens the window and `/invadvisor close` closes it. Both work at any time, logged in or not, and write nothing.
 
 `/invadvisor refresh` saves `state.json` and starts the packed advisor (`verdicts`) off-thread, respecting the **Look up
 market prices** setting, and prints the result or error in chat when finished.

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,10 @@ from advisor import advisor as adv  # noqa: E402
 
 SELL = {"LIST", "VENDOR", "DISCARD"}
 KEEP_OR_LEAVE = {"KEEP", "STORED"}
+# Slots per place. A second saddlebag is bought, so it counts only once something is in it.
+BAG_SLOTS, SADDLE_SLOTS, RETAINER_SLOTS = 140, 70, 175
+# A use the sheets do not show, so "no recipe uses it" proves nothing about these.
+UNPROVEN = {"Catalyst", "Demimateria", "Miscellany", "Seasonal Miscellany"}
 
 
 class CommandFailed(RuntimeError):
@@ -63,13 +68,107 @@ def against_a_keep(candidates: list[dict], verdicts: dict, pieces: list[dict], r
         spare[key] -= c["quantity"]
         if adv.is_gear(data, c["itemId"]):
             listed[key] -= 1
-            out.append(listed[key] < 0 or line.get("summary", "").startswith("NOT CHECKED"))
+            out.append(listed[key] < 0 or line.get("summary", "").startswith("Not checked"))
         else:
-            # A partly kept item reads KEEP with "Keep N.": offering what is over N is right.
-            partly = line.get("summary", "").startswith("KEEP: Keep ")
+            # A partly kept item reads KEEP with "Keep: N of them.": offering what is over N is right.
+            partly = re.match(r"Keep: \d+ of them\.", line.get("summary", "")) is not None
             out.append(spare[key] < 0 or line.get("action") in ("CRAFT", "USE")
                        or (line.get("action") == "KEEP" and not partly))
     return out
+
+
+def needed_by_the_log(data: adv.StaticData, completed: set[int]) -> set[int]:
+    """Everything an unfinished level recipe takes, through any number of steps. Walked here on its
+    own, not read from the advice it checks."""
+    todo = [r for r in data.recipes.values() if r.level_log and r.id not in completed]
+    seen = {r.id for r in todo}
+    out: set[int] = set()
+    while todo:
+        for item_id, _ in todo.pop().ingredients:
+            out.add(item_id)
+            for rid in data.craftable.get(item_id, []):
+                if rid not in seen:
+                    seen.add(rid)
+                    todo.append(data.recipes[rid])
+    return out
+
+
+def safe_without_proof(verdicts: dict, data: adv.StaticData, inv: adv.Inventory, rules: adv.KeepRules) -> tuple[int, int]:
+    """(stacks called safe, those of them something speaks against)."""
+    needed = needed_by_the_log(data, inv.completed or set())
+    in_a_gearset = {i["itemId"] for g in inv.raw.get("gearsets") or [] for i in g.get("items") or []}
+    held = [("", i) for i in inv.raw.get("inventory") or []]
+    held += [(str(r.get("name") or f"retainer {rid}"), i)
+             for rid, r in (inv.raw.get("retainers") or {}).items() for i in r.get("items") or []]
+    melded = {(owner, i.get("container"), i.get("slot")) for owner, i in held if i.get("materia")}
+    unlocks = inv.unlocks or {}
+    safe = doubtful = 0
+    for line in verdicts.values():
+        item_id = line["itemId"]
+        item = data.items.get(item_id)
+        for stack in line.get("stacks", []):
+            if stack["decision"] != "safe":
+                continue
+            safe += 1
+            if item is None:
+                doubtful += 1
+                continue
+            if adv.is_gear(data, item_id):
+                doubtful += (item_id in in_a_gearset or bool(line.get("askLook"))
+                             or (stack.get("retainer", ""), stack["container"], stack["slot"]) in melded)
+                continue
+            card = item.category == "Triple Triad Card"
+            learned = bool(unlocks.get(item_id))
+            used_otherwise = not data.uses.get(item_id) and item.category != "Materia" and not card \
+                and not learned and item_id not in rules.amounts and (
+                bool(item.item_action) or item.category in UNPROVEN)
+            doubtful += (item_id in needed or item_id in rules.ids or bool(rules.kind_of(data, item_id))
+                         or item.category == "Dye" or item.name.endswith(" Pigment")
+                         or (item.untradable and not card) or (card and not learned)
+                         or adv.always_kept(data, item_id) or used_otherwise)
+    return safe, doubtful
+
+
+def free_slots(inv: adv.Inventory) -> dict:
+    """Free slots in each place the advisor has read; retainers in the order saved, without names."""
+    used: dict[str, set] = {}
+    for e in inv.entries:
+        if e.container.startswith("Inventory"):
+            place = "bags"
+        elif "SaddleBag" in e.container:
+            place = "saddlebag"
+        elif e.container.startswith("RetainerPage"):
+            place = e.owner
+        else:
+            continue
+        used.setdefault(place, set()).add((e.container, e.slot))
+    saddle = used.get("saddlebag", set())
+    premium = any(c.startswith("Premium") for c, _ in saddle)
+    return {
+        "bags": BAG_SLOTS - len(used.get("bags", ())),
+        "saddlebag": SADDLE_SLOTS * (2 if premium else 1) - len(saddle),
+        "retainers": [RETAINER_SLOTS - len(used.get(name, ())) for name in inv.retainers],
+    }
+
+
+def stacks_by_place(verdicts: dict, inv: adv.Inventory, decision: str) -> dict:
+    """Stacks with this decision in each place; retainers in the order saved."""
+    found: Counter = Counter()
+    for line in verdicts.values():
+        for stack in line.get("stacks", []):
+            if stack["decision"] != decision:
+                continue
+            container = stack["container"]
+            if stack.get("retainer"):
+                found[stack["retainer"]] += 1
+            elif container.startswith("Inventory"):
+                found["bags"] += 1
+            elif "SaddleBag" in container:
+                found["saddlebag"] += 1
+            elif container.startswith("Armory"):
+                found["armoury"] += 1
+    return {"bags": found["bags"], "saddlebag": found["saddlebag"],
+            "retainers": [found[name] for name in inv.retainers], "armoury": found["armoury"]}
 
 
 def counts(args: argparse.Namespace, tmp: Path) -> dict:
@@ -99,7 +198,8 @@ def counts(args: argparse.Namespace, tmp: Path) -> dict:
         press = run("verdicts", *common, "--keep-file", str(pressed), *answers, *market_opts,
                     "--out", str(tmp / "after-press.json"), "--answer", "cleanup", "keep", str(any_item))
 
-    verdicts = read(tmp / "verdicts.json")["verdicts"]
+    payload = read(tmp / "verdicts.json")
+    verdicts = payload["verdicts"]
     market = read(tmp / "market.json")
     pieces = read(tmp / "bagmess.json")["pieces"]
     cleanup = read(tmp / "cleanup.json")
@@ -115,12 +215,24 @@ def counts(args: argparse.Namespace, tmp: Path) -> dict:
               if e.container.startswith(("Inventory", "SaddleBag", "PremiumSaddleBag", "RetainerPage", "Armory"))
               or e.container in ("EquippedItems", "RetainerMarket")]
     ruled = {adv.verdict_key(c["itemId"], c["hq"]): c["targetPrice"] for c in candidates if c["targetPrice"] is not None}
-    priced = [(k, v) for k, v in verdicts.items() if v["action"] == "LIST" and v.get("marketMin") is not None]
-    new_recipes = {c["item"] for c in batch["crafts"]}
-    shown = {name for name in new_recipes
-             if any("NEW CHECKBOX" in v["summary"] and f"into {name} (" in v["summary"] for v in verdicts.values())}
+    # A listing is not offered again, so its rule price is the reprice row's.
+    ruled.update({adv.verdict_key(r["itemId"], r["hq"]): r["targetPrice"]
+                  for r in market["reprice"] if r["targetPrice"] is not None})
+    priced = [(k, v) for k, v in verdicts.items() if v["action"] == "LIST"
+              and (v.get("marketMin") is not None or v.get("askPrice") is not None)]
+    new_recipes = {c["recipeId"] for c in batch["crafts"]}
+    shown = new_recipes & {r["recipeId"] for r in payload.get("recipes", [])}
+
+    safe, doubtful = safe_without_proof(verdicts, data, inv, rules)
+    words = [len(v["line"].split()) for v in verdicts.values() if v.get("line")]
 
     return {
+        "safe": {"stacks": safe, "withoutProof": doubtful},
+        "words": {"lines": len(words), "average": round(sum(words) / len(words), 1) if words else 0},
+        "freeSlotsByPlace": free_slots(inv),
+        "safeByPlace": stacks_by_place(verdicts, inv, "safe"),
+        "moveByPlace": stacks_by_place(verdicts, inv, "move"),
+        "recipesBelowGearset": sum(bool(r.get("tooLow")) for r in payload.get("recipes", [])),
         "sellSuggestions": {
             "offered": len(candidates),
             "againstAKeep": sum(wrong),
@@ -132,14 +244,14 @@ def counts(args: argparse.Namespace, tmp: Path) -> dict:
                   "silent": sum(adv.verdict_key(e.item_id, e.hq) not in verdicts for e in stacks)},
         "price": {
             "sellLinesWithAPrice": len(priced),
-            "differFromRulePrice": sum(k in ruled and v["marketMin"] != ruled[k] for k, v in priced),
+            "differFromRulePrice": sum(k in ruled and v.get("askPrice") != ruled[k] for k, v in priced),
             "noRulePriceToCompare": sum(k not in ruled for k, _ in priced),
             "listings": len(market["reprice"]),
             "listingsWithKnownAskingPrice": sum(r["currentPrice"] is not None for r in market["reprice"]),
         },
         "toDo": {
-            "entries": len(verdicts),
-            "keepOrLeave": sum(v["action"] in KEEP_OR_LEAVE for v in verdicts.values()),
+            "entries": sum(not v.get("hoverOnly") for v in verdicts.values()),
+            "keepOrLeave": sum(v["action"] in KEEP_OR_LEAVE and not v.get("hoverOnly") for v in verdicts.values()),
             "newRecipesCraftableNow": len(new_recipes),
             "newRecipesShown": len(shown),
         },
@@ -150,6 +262,12 @@ def counts(args: argparse.Namespace, tmp: Path) -> dict:
 
 def format_counts(c: dict) -> str:
     s, h, p, t, sec = c["sellSuggestions"], c["hover"], c["price"], c["toDo"], c["seconds"]
+    free = c["freeSlotsByPlace"]
+
+    def by_place(found: dict) -> str:
+        return (f"bags {found['bags']}, saddlebag {found['saddlebag']}, "
+                f"retainers {', '.join(map(str, found['retainers'])) or '-'}, armoury {found['armoury']}")
+
     return "\n".join([
         f"1. sell suggestions against a keep: {s['againstAKeep']} of {s['offered']} "
         f"({s['againstAKeepInFreeSlots']} of the first {s['freeSlots']}); "
@@ -159,8 +277,15 @@ def format_counts(c: dict) -> str:
         f"({p['noRulePriceToCompare']} with none to compare); asking price known for "
         f"{p['listingsWithKnownAskingPrice']} of {p['listings']} listings",
         f"4. new recipes shown: {t['newRecipesShown']} of {t['newRecipesCraftableNow']}; "
-        f"To do entries that mean keep or leave it: {t['keepOrLeave']} of {t['entries']}",
+        f"entries with something to do that mean keep or leave it: {t['keepOrLeave']} of {t['entries']}",
         f"5. seconds: refresh {sec['refresh']}, Keep press {sec['keepPress'] if sec['keepPress'] is not None else '-'}",
+        f"6. safe stacks without proof: {c['safe']['withoutProof']} of {c['safe']['stacks']}",
+        f"7. words per hover line: {c['words']['average']} on average over {c['words']['lines']} lines",
+        f"8. free slots: bags {free['bags']}, saddlebag {free['saddlebag']}, "
+        f"retainers {', '.join(map(str, free['retainers'])) or '-'}",
+        f"9. safe stacks by place: {by_place(c['safeByPlace'])}",
+        f"10. stacks to move by place: {by_place(c['moveByPlace'])}; "
+        f"recipes above the saved gearset: {c['recipesBelowGearset']}",
     ] + ([] if c["pricesChecked"] else ["prices were not checked: counts that need them are not meaningful"]))
 
 

@@ -3,58 +3,49 @@ using Xunit;
 namespace InventoryAdvisor.Tests;
 
 /// <summary>
-/// The status window shows when each retainer was last read, matching the armoire and dresser.
+/// TOF-74, approved plan: one row per retainer with its free slots, and what to do for one not read.
 /// </summary>
 public sealed class RetainerStatusTextTests
 {
     private static readonly DateTime Now = new(2026, 12, 25, 22, 0, 0, DateTimeKind.Utc);
 
+    private static HeldStack Page(int slot) => new("RetainerPage1", slot, 5106, false, 1);
+
     [Fact]
-    public void All_read_retainers_show_each_retainers_last_read_age()
+    public void Each_read_retainer_has_its_free_slots_and_its_last_read_time()
     {
-        var roster = new RetainerRoster(
-            Count: 2,
-            Read:
-            [
-                new SavedRetainerInfo("Kitaret", Now.AddHours(-2)),
-                new SavedRetainerInfo("Ironkeeper", Now.AddDays(-3)),
-            ],
-            ToOpen: [],
-            Unlisted: false);
+        var rows = Places.Retainers(2,
+        [
+            new KnownRetainer("Kitaret", [Page(0), Page(1), new("RetainerMarket", 0, 5106, false, 1)], Now.AddHours(-2)),
+            new KnownRetainer("Ironkeeper", [], Now.AddDays(-3)),
+        ]).ToList();
 
-        var (done, detail) = RetainerStatusText.FormatLine(roster, [], Now);
-
-        Assert.True(done);
-        Assert.Equal("all 2 read: Kitaret (2h ago), Ironkeeper (3d ago)", detail);
+        Assert.Equal(
+            [("Kitaret", 173, "2h ago"), ("Ironkeeper", 175, "3d ago")],
+            rows.Select(r => (r.Name, r.Free!.Value, RetainerStatusText.FormatAge(r.ReadAtUtc, Now)!)));
     }
 
     [Fact]
-    public void Partial_roster_still_shows_when_already_read_retainers_were_seen()
+    public void A_retainer_not_read_yet_says_where_to_open_it_beside_the_read_ones()
     {
-        var roster = new RetainerRoster(
-            Count: 2,
-            Read: [new SavedRetainerInfo("Ironkeeper", Now.AddMinutes(-15))],
-            ToOpen: ["Kitaret"],
-            Unlisted: false);
+        var rows = Places.Retainers(2,
+        [
+            new KnownRetainer("Kitaret", null, null),
+            new KnownRetainer("Ironkeeper", [], Now.AddMinutes(-15)),
+        ]).ToList();
 
-        var (done, detail) = RetainerStatusText.FormatLine(roster, [], Now);
-
-        Assert.False(done);
-        Assert.Equal("open Kitaret at a summoning bell; read: Ironkeeper (15m ago)", detail);
+        Assert.Equal((null, "open at a bell"), (rows[0].Free, rows[0].Hint));
+        Assert.Equal((175, null), (rows[1].Free, rows[1].Hint));
     }
 
     [Fact]
-    public void Saved_retainers_before_bell_list_loads_include_last_read_ages()
+    public void Retainers_the_game_has_not_listed_yet_keep_their_saved_rows()
     {
-        var saved = new[]
-        {
-            new SavedRetainerInfo("Kitaret", Now.AddDays(-1)),
-            new SavedRetainerInfo("Quill'keeper", null),
-        };
+        var saved = Places.Retainers(null, [new KnownRetainer("Quill'keeper", [], null)]).ToList();
+        var none = Places.Retainers(null, []).ToList();
 
-        var (done, detail) = RetainerStatusText.FormatLine(null, saved, Now);
-
-        Assert.False(done);
-        Assert.Equal("saved earlier, not checked for this character: Kitaret (1d ago), Quill'keeper (date unknown). Use a summoning bell", detail);
+        Assert.Equal(["Quill'keeper"], saved.Select(r => r.Name));
+        Assert.Equal([("Retainers", "open each at a bell")], none.Select(r => (r.Name, r.Hint!)));
+        Assert.Empty(Places.Retainers(0, []));
     }
 }

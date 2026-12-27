@@ -21,37 +21,32 @@ For Final Fantasy XIV on a Windows PC. Set aside about 5 minutes. You do not nee
 
    ![The Plugin Installer window with Inventory Advisor typed in the search box and listed below](docs/images/install-search-plugin.png)
 
-The first time you install it, the **Inventory Advisor** window opens by itself with three steps. To open it again later, type `/invadvisor open` in chat (or click **Open** on Inventory Advisor in `/xlplugins`); `/invadvisor close` closes it.
+The window opens by itself the first time. Later, type `/invadvisor open` in chat (or click **Open** on Inventory Advisor in `/xlplugins`); `/invadvisor close` closes it.
 
 ## 2. Open your storage once
 
-The plugin can only note down what the game has loaded, so open each of your storage places once. The plugin window shows `[ok]` or `[to do]` beside each one.
+The game shows a storage only after you open it. A row in the window says what is still to open.
 
 - [ ] Log in to your character.
 - [ ] Type `/saddlebag` to open your chocobo saddlebag. Do this once after every login.
 - [ ] At a summoning bell, open each retainer's inventory and wait a few seconds.
 - [ ] In an inn room, use the armoire, and open the glamour dresser.
 
-The retainers, armoire and dresser are remembered across sessions. Open one again after you change what is in it.
+Retainers, armoire and dresser are remembered. Open one again after you change it elsewhere.
 
-## 3. Refresh and hover an item
+## 3. Refresh and point at an item
 
-1. In the **Inventory Advisor** window, click **Refresh advice** (or type `/invadvisor refresh` in chat).
-2. Wait a few seconds while it runs. The first refresh downloads about 7 MB of game data from GitHub and takes about half a minute; later refreshes take a few seconds.
-3. Hover any crafting material or piece of gear in your bags, armoury chest, saddlebag or retainers to see its advice. An item with no advice shows no line.
+1. In the window, click **Refresh** (or type `/invadvisor refresh`). The first time takes about half a minute, to download about 7 MB of game data; later ones take a few seconds.
+2. Point at any item in your bags, armoury chest, saddlebag or retainers to see its advice. [Words you will see](README.md#words-you-will-see) explains them.
 
-The words in the hover line are explained in [Words you will see](README.md#words-you-will-see).
-
-- **Market prices:** **Look up market prices** is ticked by default and asks Universalis for prices (sending item numbers and your world name, not your character's name). Untick it to refresh without price lookups.
-- **Advice does not refresh by itself.** Press **Refresh advice** after changing your inventory. Answering in **To do** also runs a refresh with the same internet and price settings. The hover line shows how old the advice is.
-- `/invadvisor help` lists the plugin's chat commands.
+- **Market prices**, under **Settings**, is on: it sends item numbers and your world to Universalis, never your name.
+- **Advice does not refresh by itself.** Press **Refresh** after changing your inventory. Answering in the window refreshes too.
+- `/invadvisor help` lists the chat commands.
 
 ## Make it yours
 
-1. After refreshing, scroll to **To do**. Type part of a name in **Find an item** or browse by action. Open a group to see the items, amounts, places and reasons.
-2. Press **Keep** to tell the advisor not to suggest selling that item. To undo it, find the item again and press **Stop keeping**. The advisor may still recommend keeping it for another reason.
-3. Wherever gear shows **Want this look?**—under **Review before deciding**, **Save for an outfit**, or **Keep** when a spare copy asks about its look—choose **Yes** if you want the appearance, or **No** if you do not (for outfit gear, **No** refuses the outfit look and moves the piece on). To change or undo an answer later, find the piece again and press **Yes**, **No** or **Clear answer**. Follow any warning about unchecked storage first: your answer cannot replace a missing check.
-4. Wait for advice to refresh, then check the list or hover the item. It may move to a different group. If the refresh fails, press **Refresh advice** again.
+1. Open a row, or use **Find an item**. Press **Keep** and the advisor stops offering that item. **Stop keeping** undoes it.
+2. Where an item asks **Want this look?** (under **Your call**, or in **Find an item**), press **Yes** or **No**. **Undo** clears your answer.
 
 A line that says **Kept by your rule** comes from a kind or an amount set with the [keep commands](advisor/README.md#keep-rules); change it there.
 
@@ -61,18 +56,18 @@ Answers apply to all copies, including high quality, across characters on this P
 
 | You see | Do this |
 |---|---|
-| `Could not reach the internet to download game data` | Check your internet connection and press **Refresh advice** again. |
-| `Refresh stopped: your PC is too busy` | Other programs are using almost all of the processor. Close or pause the heavy ones, such as a video export or a large install, then press **Refresh advice** again. |
-| `market prices could not be fetched` | Your advice still updated without prices. Try again later, or untick **Look up market prices**. |
-| `No saved item data yet` | Log in to a character, wait a moment (or type `/invadvisor`), and press **Refresh advice** again. |
-| `This advice was made by advisor ...` | An older or different advisor wrote the current advice. Press **Refresh advice** to update it. |
-| `The packed advisor files were not found` | Reinstall **Inventory Advisor** in `/xlplugins`. |
-| No hover line appears | Check that **Show advice** is ticked in the plugin window (or type `/invadvisor verdicts on`). Items with no advice show no line. |
-| Saddlebag or a retainer says `[to do]` | Type `/saddlebag` or open that retainer at a summoning bell, then press **Refresh advice** again. |
+| `No internet. Try again.` | Check your connection and press **Refresh** again. |
+| `PC too busy.` | Close or pause heavy programs, such as a video export, then press **Refresh** again. |
+| `Refreshed without prices.` | The advice updated. Try again later, or untick **Market prices**. |
+| `No saved items yet.` | Log in to a character, wait a moment, and press **Refresh** again. |
+| `Out of date. Refresh.` | An older or different advisor wrote the advice. Press **Refresh**. |
+| `Advisor files missing.` | Reinstall **Inventory Advisor** in `/xlplugins`. |
+| Nothing shows when you point at an item | Tick **Show advice on hover** under **Settings** (or type `/invadvisor verdicts on`). Food and potions no recipe uses, and soul crystals, show nothing. |
+| A row says `open it once` or `open at a bell` | Open that storage, then press **Refresh** again. |
 
 ## Extra commands and customizing (optional)
 
-The commands below use the same answers as **To do**. If you want to print full lists (`cleanup`, `plan`, `bagmess`, `coffers`, `market`, `ventures`, `batch`, `shops`), the plugin writes `advisor.cmd` in its config folder so you can run the packed advisor in PowerShell without installing Python:
+The commands below use the same answers as the window. If you want to print full lists (`cleanup`, `plan`, `bagmess`, `coffers`, `market`, `ventures`, `batch`, `shops`), the plugin writes `advisor.cmd` in its config folder so you can run the packed advisor in PowerShell without installing Python:
 
 ```powershell
 $advisor = "$env:APPDATA\XIVLauncher\pluginConfigs\InventoryAdvisor\advisor.cmd"
@@ -104,7 +99,7 @@ Your layout, kept items and glamour answers live in `%APPDATA%\ffxiv-advisor\`. 
 
 Open `/xlplugins` and click **Update plugins**. To update automatically, turn on **Auto-update all plugins** under `/xlsettings` → **Auto-Updates**; it covers every plugin you have. The packed advisor updates with the plugin.
 
-**After a game patch:** the advisor downloads the new item data by itself the next time you press **Refresh advice** (or run a command that reads `state.json`). `shops` reads no snapshot and still needs `--refresh-static` once if new items are missing.
+**After a game patch:** the advisor downloads the new item data by itself the next time you press **Refresh** (or run a command that reads `state.json`). `shops` reads no snapshot and still needs `--refresh-static` once if new items are missing.
 
 ## Removing
 
