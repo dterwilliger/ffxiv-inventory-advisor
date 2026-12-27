@@ -58,20 +58,30 @@ internal sealed record RefreshSnapshot(
 }
 
 /// <summary>
-/// Runs the packed Python advisor ("verdicts") off the game's main thread, hidden, at low priority,
-/// one run at a time, with a timeout, and stops any running process when the plugin unloads.
+/// Runs the packed Python advisor ("verdicts") off the game's main thread, hidden, one run at a time,
+/// with a timeout, and stops any running process when the plugin unloads. A run starts at low priority and is
+/// raised to normal once it outlasts <see cref="RaisePriorityAfter"/>.
 /// Never writes trigger files or sends game input.
 /// </summary>
 internal sealed class AdvisorRefreshRunner : IDisposable
 {
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(180);
 
+    /// <summary>
+    /// Low priority gives the game the processor first, but while other programs keep every core busy, Windows
+    /// gives a low-priority process almost no turns and the run would time out. Most runs end before this.
+    /// </summary>
+    public static readonly TimeSpan RaisePriorityAfter = TimeSpan.FromSeconds(3);
+
+    private const double BusyProcessorShare = 0.9;
+
     private readonly string pluginDirectory;
     private readonly string pythonExePath;
     private readonly string advisorScriptPath;
     private readonly TimeSpan timeout;
     private readonly Func<TimeSpan, CancellationTokenSource> startTimeout;
-    private readonly ProcessPriorityClass childPriority;
+    private readonly Func<CancellationToken, Task> waitToRaisePriority;
+    private readonly Func<ProcessorTimes?> readProcessorTimes;
     private readonly Action<string>? logInfo;
     private readonly Action<string>? logWarning;
     private readonly Action<Exception, string>? logError;
@@ -109,10 +119,12 @@ internal sealed class AdvisorRefreshRunner : IDisposable
         Action<string>? logWarning = null,
         Action<Exception, string>? logError = null,
         Func<TimeSpan, CancellationTokenSource>? startTimeout = null,
-        ProcessPriorityClass childPriority = ProcessPriorityClass.BelowNormal)
+        Func<CancellationToken, Task>? waitToRaisePriority = null,
+        Func<ProcessorTimes?>? readProcessorTimes = null)
     {
         this.startTimeout = startTimeout ?? (after => new CancellationTokenSource(after));
-        this.childPriority = childPriority;
+        this.waitToRaisePriority = waitToRaisePriority ?? (stop => Task.Delay(RaisePriorityAfter, stop));
+        this.readProcessorTimes = readProcessorTimes ?? ProcessorTimes.Read;
         this.pluginDirectory = pluginDirectory;
         this.pythonExePath = pythonExePath;
         this.advisorScriptPath = advisorScriptPath;
@@ -230,10 +242,14 @@ internal sealed class AdvisorRefreshRunner : IDisposable
         string stderr,
         bool timedOut,
         bool cancelled,
-        bool lookUpMarketPrices)
+        bool lookUpMarketPrices,
+        bool processorBusy = false)
     {
         if (cancelled)
             return (RefreshPhase.Failed, RefreshFailureKind.Cancelled, "Refresh stopped because the plugin unloaded.", false);
+
+        if (timedOut && processorBusy)
+            return (RefreshPhase.Failed, RefreshFailureKind.TimedOut, "Refresh stopped: your PC is too busy. Close other heavy programs, then try again.", false);
 
         if (timedOut)
             return (RefreshPhase.Failed, RefreshFailureKind.TimedOut, "Refresh took too long and was stopped. Try again, or untick Look up market prices.", false);
@@ -380,14 +396,8 @@ internal sealed class AdvisorRefreshRunner : IDisposable
                 return this.CompleteWithFailure(RefreshFailureKind.Cancelled, "Refresh stopped because the plugin unloaded.", onFinished);
             }
 
-            try
-            {
-                process.PriorityClass = this.childPriority;
-            }
-            catch
-            {
-                // Process may have exited quickly or the OS may disallow priority adjustment.
-            }
+            TrySetPriority(process, ProcessPriorityClass.BelowNormal);
+            var processorAtStart = this.readProcessorTimes();
 
             this.logInfo?.Invoke(
                 $"Started packed advisor refresh (pid {process.Id}, market={(lookUpMarketPrices ? "on" : "off")})");
@@ -400,7 +410,12 @@ internal sealed class AdvisorRefreshRunner : IDisposable
 
             try
             {
-                process.WaitForExitAsync(linkedCts.Token).GetAwaiter().GetResult();
+                var exited = process.WaitForExitAsync(linkedCts.Token);
+                var raise = this.waitToRaisePriority(linkedCts.Token);
+                Task.WaitAny(exited, raise);
+                if (!exited.IsCompleted && raise.IsCompletedSuccessfully && TrySetPriority(process, ProcessPriorityClass.Normal))
+                    this.logInfo?.Invoke($"Raised the packed advisor (pid {process.Id}) to normal priority because it is still running");
+                exited.GetAwaiter().GetResult();
                 // When Dispose kills the child before this wait begins, the wait ends without an exception.
                 cancelled = process.ExitCode != 0 && disposeToken.IsCancellationRequested;
             }
@@ -416,8 +431,10 @@ internal sealed class AdvisorRefreshRunner : IDisposable
             var stderr = ReadCompletedText(stderrTask);
             var exitCode = process.HasExited ? process.ExitCode : -1;
 
+            var busyShare = ProcessorTimes.BusyShare(processorAtStart, this.readProcessorTimes());
+
             var (phase, kind, message, hasWarning) = ClassifyOutcome(
-                exitCode, stdout, stderr, timedOut, cancelled, lookUpMarketPrices);
+                exitCode, stdout, stderr, timedOut, cancelled, lookUpMarketPrices, busyShare >= BusyProcessorShare);
 
             if (phase == RefreshPhase.Succeeded)
             {
@@ -428,7 +445,7 @@ internal sealed class AdvisorRefreshRunner : IDisposable
             else
             {
                 this.logWarning?.Invoke(
-                    $"Packed advisor refresh ended ({kind}, exit {exitCode}): {Truncate(string.IsNullOrWhiteSpace(stderr) ? stdout : stderr, 500)}");
+                    $"Packed advisor refresh ended ({kind}, exit {exitCode}, processor {(busyShare is { } share ? $"{share:P0} in use" : "use unknown")}): {Truncate(string.IsNullOrWhiteSpace(stderr) ? stdout : stderr, 500)}");
             }
 
             RefreshSnapshot result;
@@ -490,6 +507,20 @@ internal sealed class AdvisorRefreshRunner : IDisposable
             try { toKill.WaitForExit(2000); } catch { }
         }
         this.disposeCts.Dispose();
+    }
+
+    private static bool TrySetPriority(Process process, ProcessPriorityClass priority)
+    {
+        try
+        {
+            process.PriorityClass = priority;
+            return true;
+        }
+        catch
+        {
+            // Process may have exited quickly or the OS may disallow priority adjustment.
+            return false;
+        }
     }
 
     private static void TryKillProcessTree(Process? process)

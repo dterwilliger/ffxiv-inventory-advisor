@@ -79,8 +79,9 @@ while logged out or on the title screen (`IClientState.IsLoggedIn` false or no l
 `/invadvisor open` (or **Open** and **Settings**, the cog, on Inventory Advisor in `/xlplugins`) opens the same window, and `/invadvisor close` closes it. On a first install
 (when neither `config.json` nor `state.json` exists yet), the window opens automatically once and shows three
 getting-started steps (open your storage, press **Refresh advice**, hover an item). It shows **Refresh advice** (saves `state.json`, then runs the packed
-`python.exe` with `verdicts` off-thread, hidden, at low priority, one at a time, with a 180-second timeout, and stopped
-when the plugin unloads), progress and plain result/error messages, how many items were last saved and when, whether
+`python.exe` with `verdicts` off-thread, hidden, one at a time, with a 180-second timeout, and stopped
+when the plugin unloads; it runs at low priority and is raised to normal after 3 seconds, so a PC whose processor is
+fully in use still finishes it ([why](../decisions/2026-12-26-refresh-priority.md))), progress and plain result/error messages, how many items were last saved and when, whether
 `verdicts.json` is loaded, missing, unreadable or made by another advisor version, and whether the saddlebag (since
 login), each retainer (with when it was last read), the armoire (a complete read) and the glamour dresser have been read. Retainers not opened yet
 are named once the game has loaded the retainer list (after using a summoning bell). Its settings are **Show advice**

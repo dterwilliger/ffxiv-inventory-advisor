@@ -4,6 +4,8 @@
 
 **Why:** non-technical players were blocked by having to install Python and run a terminal command every time they wanted fresh hover advice. Packing the same advisor inside the plugin keeps one set of rules for players and agents alike, without rewriting the advisor in C# or weakening what agents can run. Keeping refresh strictly press-only ensures nothing goes online unasked. Refresh never writes trigger files (`open_recipe.txt`, `interact.txt`, `command.txt`, `login.txt`) or sends game input, preserving [the plugin dumps the game state; the advisor only reads it](2026-09-17-plugin-dumps-advisor-reads.md) and [the plugin is read-only until its owner turns the triggers on](2026-11-30-plugin-read-only-by-default.md).
 
+**Refined:** since 2026-12-26 the low priority holds for the first 3 seconds of a run: [refresh-priority](2026-12-26-refresh-priority.md).
+
 **Said by:** Daniel, approving the in-game refresh plan (press-only refresh, one packed advisor for players and agents).
 
 **Date:** 2026-12-25

@@ -16,3 +16,4 @@ These records capture the core design and game-fact decisions for the plugin and
 | [plugin-read-only-by-default](2026-11-30-plugin-read-only-by-default.md) | Trigger files are off until the owner turns them on in `config.json` |
 | [plugin-runs-packed-advisor](2026-12-25-plugin-runs-packed-advisor.md) | The plugin may start its packed read-only advisor on a press and writes `advisor.cmd` |
 | [one-keep-decision](2026-12-26-one-keep-decision.md) | What bagmess or a keep rule keeps is never offered for sale |
+| [refresh-priority](2026-12-26-refresh-priority.md) | A refresh starts at low priority, so the game comes first, and is raised to normal after 3 seconds |

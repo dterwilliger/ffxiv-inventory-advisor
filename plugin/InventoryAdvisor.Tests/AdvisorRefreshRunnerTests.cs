@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Xunit;
 
 namespace InventoryAdvisor.Tests;
@@ -284,6 +285,66 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
         Assert.Equal(RefreshFailureKind.TimedOut, result.FailureKind);
     }
 
+    [Theory]
+    [InlineData(5, "PC is too busy", "Look up market prices")]
+    [InlineData(60, "Look up market prices", "PC is too busy")]
+    public async Task A_timeout_blames_a_busy_pc_only_when_its_processor_was_in_use(long idlePercent, string says, string leavesOut)
+    {
+        var statePath = Path.Combine(this.root, "state.json");
+        File.WriteAllText(statePath, "{}");
+        var scriptPath = Path.Combine(this.root, "endless_advisor.py");
+        File.WriteAllText(scriptPath, "import time\ntime.sleep(600)\n");
+
+        using var timedOut = new CancellationTokenSource();
+        await timedOut.CancelAsync();
+        var readings = new Queue<ProcessorTimes?>([new(1_000, 5_000), new(1_000 + idlePercent, 5_100)]);
+        using var runner = new AdvisorRefreshRunner(
+            this.root, FindPythonOrFail(), scriptPath, startTimeout: _ => timedOut, readProcessorTimes: readings.Dequeue);
+        Assert.True(runner.TryBegin());
+        var result = await runner.RunAfterBeginAsync(statePath, Path.Combine(this.root, "verdicts.json"), lookUpMarketPrices: true)
+            .WaitAsync(ChildStartLimit);
+
+        Assert.Equal(RefreshFailureKind.TimedOut, result.FailureKind);
+        Assert.Contains(says, result.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(leavesOut, result.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ProcessorTimes_measures_this_pc_and_says_nothing_without_two_readings()
+    {
+        Assert.Null(ProcessorTimes.BusyShare(null, new ProcessorTimes(1, 2)));
+        Assert.Null(ProcessorTimes.BusyShare(new ProcessorTimes(1, 2), new ProcessorTimes(1, 2)));
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var before = ProcessorTimes.Read();
+        Thread.Sleep(200);
+        var after = ProcessorTimes.Read();
+        var elapsed = TimeSpan.FromTicks(after!.Value.Total - before!.Value.Total);
+
+        Assert.True(elapsed >= TimeSpan.FromSeconds(0.1 * Environment.ProcessorCount), $"Only {elapsed} passed over all cores.");
+        Assert.InRange(ProcessorTimes.BusyShare(before, after)!.Value, 0, 1);
+    }
+
+    [Fact]
+    public async Task Runner_starts_at_low_priority_and_raises_only_a_long_run()
+    {
+        // Elsewhere, raising a process's priority again needs administrator rights.
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var raiseNow = new TaskCompletionSource();
+        await this.WithSleepingChild(_ => raiseNow.Task, async child =>
+        {
+            Assert.Equal(ProcessPriorityClass.BelowNormal, child.PriorityClass);
+            raiseNow.SetResult();
+            await WaitForNormalPriority(child);
+        });
+
+        // The plugin's own wait, not one the test controls.
+        await this.WithSleepingChild(null, WaitForNormalPriority);
+    }
+
     [Fact]
     public async Task Dispose_stops_running_refresh_promptly()
     {
@@ -341,11 +402,48 @@ public sealed class AdvisorRefreshRunnerTests : IDisposable
     private static readonly TimeSpan ChildStartLimit = TimeSpan.FromMinutes(2);
 
     /// <summary>
-    /// Runs the child at Normal priority. At the plugin's own BelowNormal, a PC whose cores are all busy can leave
+    /// Raises the child to Normal priority at once. At BelowNormal, a PC whose cores are all busy can leave
     /// Python without a turn for longer than any sensible limit: over 100 s was measured, against under 1 s at Normal.
     /// </summary>
     private AdvisorRefreshRunner CreateRunner(string scriptPath, Func<TimeSpan, CancellationTokenSource> startTimeout) =>
-        new(this.root, FindPythonOrFail(), scriptPath, startTimeout: startTimeout, childPriority: ProcessPriorityClass.Normal);
+        new(this.root, FindPythonOrFail(), scriptPath, startTimeout: startTimeout, waitToRaisePriority: _ => Task.CompletedTask);
+
+    private async Task WithSleepingChild(Func<CancellationToken, Task>? waitToRaisePriority, Func<Process, Task> check)
+    {
+        var statePath = Path.Combine(this.root, "state.json");
+        File.WriteAllText(statePath, "{}");
+        var scriptPath = Path.Combine(this.root, "sleep_advisor.py");
+        File.WriteAllText(scriptPath, "import time\ntime.sleep(600)\n");
+
+        // The runner logs the process ID once the priority is set, so the check needs no turn of the child's own.
+        var started = new TaskCompletionSource<int>();
+        using var runner = new AdvisorRefreshRunner(
+            this.root, FindPythonOrFail(), scriptPath, startTimeout: NeverTimesOut, waitToRaisePriority: waitToRaisePriority,
+            logInfo: line =>
+            {
+                if (Regex.Match(line, @"^Started .*\(pid (\d+)") is { Success: true } match)
+                    started.TrySetResult(int.Parse(match.Groups[1].Value));
+            });
+        Assert.True(runner.TryBegin());
+        var run = runner.RunAfterBeginAsync(statePath, Path.Combine(this.root, "verdicts.json"), lookUpMarketPrices: false);
+        using var child = Process.GetProcessById(await started.Task.WaitAsync(ChildStartLimit));
+        await check(child);
+
+        runner.Dispose();
+        await run.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(child.WaitForExit(30_000), $"Child process {child.Id} was still running after unload.");
+    }
+
+    private static async Task WaitForNormalPriority(Process child)
+    {
+        var deadline = DateTime.UtcNow.Add(ChildStartLimit);
+        while (child.PriorityClass != ProcessPriorityClass.Normal)
+        {
+            Assert.True(DateTime.UtcNow < deadline, $"Child process {child.Id} stayed at {child.PriorityClass}.");
+            await Task.Delay(50);
+            child.Refresh();
+        }
+    }
 
     private static CancellationTokenSource NeverTimesOut(TimeSpan after) => new();
 

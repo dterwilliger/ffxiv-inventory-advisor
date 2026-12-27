@@ -62,6 +62,7 @@ Answers apply to all copies, including high quality, across characters on this P
 | You see | Do this |
 |---|---|
 | `Could not reach the internet to download game data` | Check your internet connection and press **Refresh advice** again. |
+| `Refresh stopped: your PC is too busy` | Other programs are using almost all of the processor. Close or pause the heavy ones, such as a video export or a large install, then press **Refresh advice** again. |
 | `market prices could not be fetched` | Your advice still updated without prices. Try again later, or untick **Look up market prices**. |
 | `No saved item data yet` | Log in to a character, wait a moment (or type `/invadvisor`), and press **Refresh advice** again. |
 | `This advice was made by advisor ...` | An older or different advisor wrote the current advice. Press **Refresh advice** to update it. |
